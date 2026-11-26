@@ -252,6 +252,7 @@ async fn apply_event_release(
                 issue,
                 first_seen,
                 &input,
+                ctx_for_write.limits,
             )
             .await?;
             ctx_for_write
@@ -270,6 +271,7 @@ async fn write_release(
     mut issue: Issue,
     first_seen: DateTime<Utc>,
     event_properties: &ExceptionEvent<Fingerprinted>,
+    limits: ConnectionLimits,
 ) -> Result<Issue, UnhandledError> {
     let event_timestamp =
         parse_datetime_assuming_utc(event_properties.timestamp()).unwrap_or_else(|e| {
@@ -279,7 +281,13 @@ async fn write_release(
             );
             Utc::now()
         });
-    let mut conn = context.posthog_pool.acquire().await?;
+    let mut conn = acquire_connection(
+        context.team_db_slots.as_deref(),
+        &context.posthog_pool,
+        event_properties.team_id(),
+        limits,
+    )
+    .await?;
     let mut txn = Acquire::begin(&mut *conn).await?;
     let Some(reopened) = issue
         .apply_release(&mut *txn, event_properties.release())
