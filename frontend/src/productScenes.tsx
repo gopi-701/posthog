@@ -256,5 +256,7 @@ export const productScenes: Record<string, () => Promise<any>> = {
     TransactionalEmailLogEntry: () =>
         import('../../products/workflows/frontend/Transactional/log/TransactionalEmailLogEntryScene'),
     TransactionalCodeEmail: () => import('../../products/workflows/frontend/Transactional/code/CodeEmailScene'),
+    TransactionalReceivedEmail: () =>
+        import('../../products/workflows/frontend/Transactional/receiving/ReceivedEmailScene'),
     WorkflowsEmailDomain: () => import('../../products/workflows/frontend/Channels/EmailDomain/EmailDomainScene'),
 }
