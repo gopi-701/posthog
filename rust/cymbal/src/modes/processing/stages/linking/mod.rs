@@ -1,9 +1,6 @@
-use std::{
-    collections::HashMap,
-    sync::{Arc, Mutex},
-    time::Instant,
-};
+use std::{sync::Arc, time::Instant};
 
+pub mod batch_issue_state;
 pub mod issue;
 pub mod rule_suppression;
 pub mod suppression;
@@ -13,11 +10,11 @@ use uuid::Uuid;
 
 use crate::{
     app_context::AppContext,
-    issue_resolution::Issue,
     metric_consts::LINKING_STAGE,
     modes::processing::team_db_slots::ConnectionLimits,
     stages::{
         linking::{
+            batch_issue_state::BatchIssueState,
             issue::{IssueLinker, LoadedIssue},
             rule_suppression::RuleSuppression,
             suppression::IssueSuppression,
@@ -43,10 +40,8 @@ pub struct LinkingStage {
     pub batch_issue_cache: Cache<(TeamId, String), LoadedIssue>,
     pub budget_deadline: Option<Instant>,
     pub limits: ConnectionLimits,
-    // `(issue_id, release_id)` -> the issue after the write, so a batch writes each pair once.
-    pub batch_release_writes: Cache<(Uuid, Option<Uuid>), Issue>,
-    // The newest state of each issue this batch wrote, which can be newer than the loaded copy.
-    pub batch_issue_state: Arc<Mutex<HashMap<Uuid, Issue>>>,
+    // The newest copy of each issue this batch wrote, and the release writes that moved it.
+    pub batch_issue_state: BatchIssueState,
 }
 
 impl Stage for LinkingStage {
@@ -87,8 +82,7 @@ impl From<&Arc<AppContext>> for LinkingStage {
             batch_issue_cache: CacheBuilder::new(10_000).build(),
             budget_deadline: None,
             limits: ConnectionLimits::default(),
-            batch_release_writes: CacheBuilder::new(10_000).build(),
-            batch_issue_state: Default::default(),
+            batch_issue_state: BatchIssueState::default(),
         }
     }
 }
