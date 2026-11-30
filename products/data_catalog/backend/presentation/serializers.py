@@ -677,6 +677,18 @@ class MetricSuggestionSerializer(serializers.Serializer):
     )
 
 
+class MetricSuggestionEntrySerializer(serializers.Serializer):
+    name = serializers.CharField(
+        help_text="Name of the proposed metric. It is the name of the first variant. The other variants have the "
+        "same name, up to case and white space."
+    )
+    variants = MetricSuggestionSerializer(
+        many=True,
+        help_text="The proposals with this name, most used first. Each variant has its own definition and its own "
+        "id, so a dismiss removes one variant.",
+    )
+
+
 # The list action returns this one object, so the schema must not wrap it in an array.
 @extend_schema_serializer(many=False)
 class MetricSuggestionListSerializer(serializers.Serializer):
@@ -684,10 +696,10 @@ class MetricSuggestionListSerializer(serializers.Serializer):
         help_text="Whether proposed metrics are on for you. When false, results is empty and the refresh and "
         "dismiss endpoints return 404."
     )
-    results = MetricSuggestionSerializer(
+    results = MetricSuggestionEntrySerializer(
         many=True,
-        help_text="The project's proposed metrics from the latest run, best first, without dismissed ones. A "
-        "proposal is left out when it may read a table or view you can't access.",
+        help_text="The project's proposed metrics from the latest run, one entry per name, best first, without "
+        "dismissed ones. A proposal is left out when it may read a table or view you can't access.",
     )
 
 

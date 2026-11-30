@@ -1,4 +1,5 @@
 import json
+import dataclasses
 from collections.abc import AsyncIterator, Callable, Iterator, Mapping
 from contextlib import asynccontextmanager, contextmanager
 from datetime import UTC, datetime, timedelta
@@ -573,8 +574,9 @@ class TestMetricSuggestionAPI(APIBaseTest):
         assert response.status_code == status.HTTP_200_OK, response.json()
         assert response.json()["enabled"] is True
         assert {
-            item["proposal"]["name"]: [chart["insight_short_id"] for chart in item["proposal"]["charts"]]
-            for item in response.json()["results"]
+            variant["proposal"]["name"]: [chart["insight_short_id"] for chart in variant["proposal"]["charts"]]
+            for entry in response.json()["results"]
+            for variant in entry["variants"]
         } == expected
 
     def test_the_list_returns_the_stored_text_and_marks_a_proposal_that_holds_a_secret(self) -> None:
@@ -657,14 +659,26 @@ class TestMetricSuggestionAPI(APIBaseTest):
         assert (listed.json(), dismissed.status_code) == ({"enabled": True, "results": []}, status.HTTP_404_NOT_FOUND)
         assert [item.id for item in suggested_metrics(self.team.id)] == [suggestion.id]
 
-    def test_dismiss_takes_the_suggestion_out_of_the_list(self) -> None:
-        self._store(_proposal("paidRevenue"), _proposal("proSessionLength"))
+    def test_dismiss_takes_one_variant_out_of_its_entry(self) -> None:
+        net_revenue = dataclasses.replace(
+            _proposal("paidRevenue"),
+            definition="select sum(amount) - sum(refund) from events",
+            people=1,
+            fingerprint_digests=["digest-net_revenue"],
+        )
+        self._store(_proposal("paidRevenue"), net_revenue, _proposal("proSessionLength"))
 
         with patch(_UI_FLAG, return_value=True):
-            revenue, duration = self.client.get(self.url).json()["results"]
+            [revenue, other_revenue], [duration] = (
+                entry["variants"] for entry in self.client.get(self.url).json()["results"]
+            )
             dismissed = self.client.post(f"{self.url}{revenue['id']}/dismiss/")
             unknown = self.client.post(f"{self.url}{uuid4()}/dismiss/")
             remaining = self.client.get(self.url).json()["results"]
 
         assert (dismissed.status_code, unknown.status_code) == (status.HTTP_204_NO_CONTENT, status.HTTP_404_NOT_FOUND)
-        assert [item["id"] for item in remaining] == [duration["id"]]
+        # The entry moves to the place of its best remaining variant, which fewer people use.
+        assert [[variant["id"] for variant in entry["variants"]] for entry in remaining] == [
+            [duration["id"]],
+            [other_revenue["id"]],
+        ]

@@ -740,8 +740,8 @@ class MetricSuggestionViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         if not self._may_query(request):
             return Response(MetricSuggestionListSerializer({"enabled": True, "results": []}).data)
         reader = api.usage_reader(self.team, user, self.user_access_control)
-        suggestions = api.metric_suggestions_for_reader(self.team_id, reader)
-        return Response(MetricSuggestionListSerializer({"enabled": True, "results": suggestions}).data)
+        entries = api.metric_suggestion_entries_for_reader(self.team_id, reader)
+        return Response(MetricSuggestionListSerializer({"enabled": True, "results": entries}).data)
 
     @action(
         detail=False,
@@ -801,14 +801,17 @@ class MetricSuggestionViewSet(TeamAndOrgViewSetMixin, viewsets.ViewSet):
         methods=["POST"],
         request=None,
         responses={
-            204: OpenApiResponse(description="The proposal left the list for everyone in the project."),
+            204: OpenApiResponse(
+                description="The variant left the list for everyone in the project. The other variants of its entry "
+                "stay."
+            ),
             404: OpenApiResponse(
                 description="Proposed metrics are not on for you, or the list you may see holds no such suggestion."
             ),
         },
     )
     def dismiss(self, request: Request, pk: str, **kwargs) -> Response:
-        """Dismiss a proposed metric for the whole project. A later run does not bring it back."""
+        """Dismiss one variant of a proposed metric for the whole project. A later run does not bring it back."""
         self._require_enabled(request)
         reader = api.usage_reader(self.team, cast(User, request.user), self.user_access_control)
         # A person without query access sees no suggestions, so the list they may see holds none to dismiss.
