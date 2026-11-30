@@ -589,11 +589,13 @@ class TestMetricSuggestionAPI(APIBaseTest):
             response = self.client.get(self.url)
 
         assert {
-            item["proposal"]["name"]: (item["proposal"]["definition"], item["edit_before_save"])
-            for item in response.json()["results"]
+            entry["name"]: [
+                (variant["proposal"]["definition"], variant["edit_before_save"]) for variant in entry["variants"]
+            ]
+            for entry in response.json()["results"]
         } == {
-            "customerCheckouts": ("select count() from events where distinct_id = 'user-one'", False),
-            "webhooksSent": ("select count() from events where api_key = '__masked_secret_1__'", True),
+            "customerCheckouts": [("select count() from events where distinct_id = 'user-one'", False)],
+            "webhooksSent": [("select count() from events where api_key = '__masked_secret_1__'", True)],
         }
 
     @parameterized.expand(
