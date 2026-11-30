@@ -241,7 +241,7 @@ export const getDataCatalogMetricSuggestionsDismissCreateUrl = (projectId: strin
 }
 
 /**
- * Dismiss a proposed metric for the whole project. A later run does not bring it back.
+ * Dismiss one variant of a proposed metric for the whole project. A later run does not bring it back.
  */
 export const dataCatalogMetricSuggestionsDismissCreate = async (
     projectId: string,
