@@ -113,3 +113,12 @@ def team_may_compute(team_id: int) -> bool:
         return False
     consents = _consents([organization_id])
     return bool(consents) and may_compute(consents[0])
+
+
+def project_is_eligible(team_id: int) -> bool:
+    """The whole rule for one project team: the compute list, the consent and no signed BAA.
+
+    Raises ComputeListUnavailable instead of returning a guess.
+    """
+    organization_id = Team.objects.values_list("organization_id", flat=True).get(id=team_id)
+    return organization_id in eligible_organization_ids(_consents([organization_id]), compute_list())
