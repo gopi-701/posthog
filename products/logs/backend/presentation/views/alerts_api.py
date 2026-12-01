@@ -7,7 +7,7 @@ from uuid import UUID
 from zoneinfo import ZoneInfo
 
 from django.db import transaction
-from django.db.models import F, Manager, Max, OuterRef, Prefetch, Q, QuerySet, Subquery
+from django.db.models import F, Manager, OuterRef, Prefetch, Q, QuerySet, Subquery
 from django.utils import timezone
 
 from drf_spectacular.utils import extend_schema, extend_schema_field, extend_schema_view
@@ -21,7 +21,6 @@ from rest_framework.response import Response
 
 from posthog.schema import LogsAlertFilters
 
-from posthog.hogql.database.schema.logs import PIPELINE_LOG_SERVICE_NAMES
 from posthog.hogql.errors import QueryError
 
 from posthog.api.fields import RepeatedOrCommaSeparatedListField
@@ -128,6 +127,7 @@ from products.logs.backend.facade.api import (
     platform_check_rows,
     platform_control_rows,
     platform_control_timelines,
+    reads_pipeline_logs,
 )
 from products.logs.backend.facade.platform_ownership import (
     create_native,
@@ -476,8 +476,7 @@ class PlatformCopyDictField(serializers.DictField):
 
 
 def pipeline_logs_hidden(*, team_id: int, user: object, filters: dict) -> bool:
-    services = set(filters.get("serviceNames") or [])
-    if services and not services & PIPELINE_LOG_SERVICE_NAMES:
+    if not reads_pipeline_logs(filters):
         return False
     return bool(
         access_control_api.get_restricted_properties_with_group_type_index_for_team(
@@ -1154,17 +1153,6 @@ class LogsAlertConfigurationSerializer(serializers.ModelSerializer):
             elif threshold_changed:
                 apply_outcome(instance, apply_threshold_change(snapshot), kind=LogsAlertEvent.Kind.THRESHOLD_CHANGE)
                 close_reason = IncidentCloseReason.CONFIG_CHANGED
-            if _any_field_changed(instance, validated_data, {"filters"}) and (
-                enabled_change is not None or snooze_data is not _SENTINEL
-            ):
-                # Alert history hides earlier counts from restricted members from the last filter change on.
-                LogsAlertEvent.objects.create(
-                    alert=instance,
-                    kind=LogsAlertEvent.Kind.THRESHOLD_CHANGE,
-                    threshold_breached=False,
-                    state_before=instance.state,
-                    state_after=instance.state,
-                )
             # The edge check inside decides whether a close goes out, so a new branch above that forgets
             # its reason still closes the incident.
             close_incident_on_commit(
@@ -1368,6 +1356,12 @@ class LogsAlertConfigurationDetailSerializer(LogsAlertConfigurationSerializer):
 
 
 class LogsAlertEventSerializer(serializers.ModelSerializer):
+    threshold_breached = serializers.BooleanField(
+        read_only=True,
+        allow_null=True,
+        help_text="Whether the check crossed the threshold. Null when the check's count is hidden from you.",
+    )
+
     class Meta:
         model = LogsAlertEvent
         fields = [
@@ -1721,19 +1715,6 @@ class _EventWindow(Sequence[LogsAlertEvent]):
 
     def __getitem__(self, index: int | slice) -> LogsAlertEvent | Sequence[LogsAlertEvent]:
         return self.newest[index]
-
-
-def _last_config_change_at(alert: LogsAlertConfiguration) -> datetime | None:
-    """Raises `PlatformHistoryUnavailable` when ClickHouse fails."""
-    kinds = {LogsAlertEvent.Kind.THRESHOLD_CHANGE}
-    edits = [LogsAlertEvent.objects.filter(alert_id=alert.id, kind__in=kinds).aggregate(at=Max("created_at"))["at"]]
-    if alert.platform_owned:
-        changes = _read_platform_history(
-            lambda: platform_control_rows(team_id=alert.team_id, alert_id=alert.id, kinds=kinds, limit=1)
-        )
-        if changes is not None:
-            edits.extend(row.created_at for row in changes.rows)
-    return max((at for at in edits if at is not None), default=None)
 
 
 def _with_platform_history(
@@ -2289,20 +2270,21 @@ class LogsAlertViewSet(TeamAndOrgViewSetMixin, viewsets.ModelViewSet):
             raise ValidationError({"offset": f"Offset plus limit must be at most {MAX_MERGED_EVENT_ROWS}."})
         history = _with_platform_history(alert, queryset, kind=kind, rows_needed=rows_needed)
         # The checks count every log, so a member who cannot see pipeline logs gets the state changes without
-        # the counts. A check from before the last change to its settings may have read pipeline logs.
+        # the counts. A check from before the last filter change may have counted pipeline logs, and so may
+        # any check when the time of that change is unknown.
         (shown,) = _shown_from_copies([alert])
-        hide_counts = pipeline_logs_hidden(team_id=alert.team_id, user=request.user, filters=shown.filters or {})
-        hide_before = (
-            _last_config_change_at(alert)
-            if not hide_counts and pipeline_logs_hidden(team_id=alert.team_id, user=request.user, filters={})
-            else None
+        restricted = pipeline_logs_hidden(team_id=alert.team_id, user=request.user, filters={})
+        hide_all = restricted and (
+            shown.reads_changed_at is None
+            or pipeline_logs_hidden(team_id=alert.team_id, user=request.user, filters=shown.filters or {})
         )
         page = self.paginate_queryset(history)
         rows = list(history if page is None else page)
         data = LogsAlertEventSerializer(rows, many=True).data
         for row, event in zip(rows, data):
-            if hide_counts or (hide_before is not None and row.created_at < hide_before):
+            if hide_all or (restricted and row.created_at < cast(datetime, shown.reads_changed_at)):
                 event["result_count"] = None
+                event["threshold_breached"] = None
         return Response(data) if page is None else self.get_paginated_response(data)
 
     @extend_schema(

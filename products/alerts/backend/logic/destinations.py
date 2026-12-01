@@ -650,6 +650,16 @@ def list_active_alert_destinations(
     return destinations
 
 
+def active_alert_destination_creator_ids(
+    *, team_id: int, alert_id: str, allowed_event_ids: Collection[str]
+) -> frozenset[int | None]:
+    return frozenset(
+        _active_alert_destinations_qs(
+            team_id=team_id, alert_id=alert_id, allowed_event_ids=allowed_event_ids
+        ).values_list("created_by_id", flat=True)
+    )
+
+
 def _allowed_event_filter(allowed_event_ids: Collection[str]) -> Q:
     if not allowed_event_ids:
         raise ValueError("allowed_event_ids must not be empty")

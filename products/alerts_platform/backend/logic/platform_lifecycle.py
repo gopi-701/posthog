@@ -63,6 +63,7 @@ from products.alerts_platform.backend.models import (
     PlatformAlertDeliveryHold,
     PlatformAlertThread,
 )
+from products.alerts_platform.backend.models.platform_alert import source_config_reads
 
 
 def due_q(moment: datetime) -> Q:
@@ -1069,11 +1070,13 @@ def refresh_settings(team_id: int, configuration_id: UUID, upsert: PlatformAlert
     """
     stored = stored_settings_of(upsert)
     del stored["enabled"], stored["snooze_until"]
-    PlatformAlertConfiguration.objects.for_team(team_id).filter(id=configuration_id).update(
-        **stored,
-        # `update()` skips `auto_now`.
-        updated_at=django_timezone.now(),
-    )
+    copies = PlatformAlertConfiguration.objects.for_team(team_id).filter(id=configuration_id)
+    now = django_timezone.now()
+    current = copies.values_list("source_config", flat=True).first()
+    if source_config_reads(current) != source_config_reads(stored["source_config"]):
+        stored["reads_changed_at"] = now
+    # `update()` skips `auto_now`.
+    copies.update(**stored, updated_at=now)
 
 
 def write_owned_cadence(

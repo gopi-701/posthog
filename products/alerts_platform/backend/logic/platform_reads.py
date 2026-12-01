@@ -108,6 +108,7 @@ def _configuration_view(configuration: PlatformAlertConfiguration) -> PlatformAl
         annotations=configuration.annotations,
         created_by_id=configuration.created_by_id,
         first_enabled_at=configuration.first_enabled_at,
+        reads_changed_at=configuration.reads_changed_at,
     )
 
 

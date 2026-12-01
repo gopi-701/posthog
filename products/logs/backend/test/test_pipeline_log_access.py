@@ -13,6 +13,7 @@ from parameterized import parameterized
 from posthog.schema import DateRange, FilterLogicalOperator, LogsQuery, PropertyGroupFilter
 
 from posthog.models import Team, User
+from posthog.models.scoping import team_scope
 
 from products.access_control.backend.facade.testing import PropertyAccess, set_member_property_access
 from products.alerts_platform.backend.facade import testing as platform_testing
@@ -470,6 +471,8 @@ class TestPipelineLogAccess(ClickhouseTestMixin, APIBaseTest):
                 None,
             ),
             ("logs_restricted_app_disabled", "logs", "restricted", _APP, "disable", 6),
+            ("logs_restricted_app_unknown_reads_change", "logs", "restricted", _APP, "forget_reads_change", None),
+            ("logs_granted_app_unknown_reads_change", "logs", "granted", _APP, "forget_reads_change", 6),
             ("platform_restricted_pipeline", "platform", "restricted", _PIPELINE, None, None),
             ("platform_restricted_app", "platform", "restricted", _APP, None, 6),
             ("platform_granted_pipeline", "platform", "granted", _PIPELINE, None, 6),
@@ -483,6 +486,14 @@ class TestPipelineLogAccess(ClickhouseTestMixin, APIBaseTest):
                 None,
             ),
             ("platform_restricted_app_disabled", "platform", "restricted", _APP, "disable", 6),
+            (
+                "platform_restricted_app_unknown_reads_change",
+                "platform",
+                "restricted",
+                _APP,
+                "forget_reads_change",
+                None,
+            ),
         ]
     )
     def test_alert_history_counts_follow_property_access(
@@ -490,38 +501,50 @@ class TestPipelineLogAccess(ClickhouseTestMixin, APIBaseTest):
     ) -> None:
         filters = {"serviceNames": [service]}
         condition = {"threshold_count": 0, "threshold_operator": "above", "window_minutes": 5}
+        created_at = timezone.now()
+        checked_at, edited_at, read_at = (created_at + dt.timedelta(minutes=n) for n in (1, 2, 3))
         with (
             patch("posthoganalytics.feature_enabled", return_value=True),
             patch("posthog.permissions.posthog_feature_flag_enabled", return_value=True),
         ):
-            if api == "logs":
-                logs_alert = LogsAlertConfiguration.objects.create(
-                    team=self.team, created_by=self.user, name="Alert", filters=filters, **condition
-                )
-                LogsAlertEvent.objects.create(
-                    alert=logs_alert,
-                    threshold_breached=True,
-                    state_before="not_firing",
-                    state_after="firing",
-                    result_count=6,
-                )
-                url = f"/api/projects/{self.team.pk}/logs/alerts/{logs_alert.pk}/events/"
-            else:
-                alert = self.client.post(
-                    f"/api/projects/{self.team.pk}/platform_alerts/",
-                    {"source_kind": "logs", "source_config": {"filters": filters, "condition": condition}},
-                    format="json",
-                ).json()
-                platform_testing.record_check(
-                    alert["id"],
-                    team_id=self.team.id,
-                    at=timezone.now() - dt.timedelta(minutes=5),
-                    previous_state="not_firing",
-                    state="firing",
-                    value=6,
-                )
-                url = f"/api/projects/{self.team.pk}/platform_alerts/{alert['id']}/events/"
-            if edit is not None:
+            with time_machine.travel(created_at, tick=False):
+                if api == "logs":
+                    logs_alert = LogsAlertConfiguration.objects.create(
+                        team=self.team, created_by=self.user, name="Alert", filters=filters, **condition
+                    )
+                    url = f"/api/projects/{self.team.pk}/logs/alerts/{logs_alert.pk}/events/"
+                else:
+                    alert = self.client.post(
+                        f"/api/projects/{self.team.pk}/platform_alerts/",
+                        {"source_kind": "logs", "source_config": {"filters": filters, "condition": condition}},
+                        format="json",
+                    ).json()
+                    url = f"/api/projects/{self.team.pk}/platform_alerts/{alert['id']}/events/"
+            with time_machine.travel(checked_at, tick=False):
+                if api == "logs":
+                    LogsAlertEvent.objects.create(
+                        alert=logs_alert,
+                        threshold_breached=True,
+                        state_before="not_firing",
+                        state_after="firing",
+                        result_count=6,
+                    )
+                else:
+                    platform_testing.record_check(
+                        alert["id"],
+                        team_id=self.team.id,
+                        at=checked_at,
+                        previous_state="not_firing",
+                        state="firing",
+                        value=6,
+                    )
+            if edit == "forget_reads_change":
+                if api == "logs":
+                    LogsAlertConfiguration.objects.filter(pk=logs_alert.pk).update(reads_changed_at=None)
+                else:
+                    with team_scope(self.team.id):
+                        platform_testing.forget_reads_changed_at(alert["id"])
+            elif edit is not None:
                 app_filters = {"serviceNames": [_APP]}
                 move = (
                     {"filters": app_filters}
@@ -533,19 +556,22 @@ class TestPipelineLogAccess(ClickhouseTestMixin, APIBaseTest):
                     "move_and_disable": {**move, "enabled": False},
                     "disable": {"enabled": False},
                 }[edit]
-                with self.captureOnCommitCallbacks(execute=True):
+                with time_machine.travel(edited_at, tick=False), self.captureOnCommitCallbacks(execute=True):
                     edited = self.client.patch(url.removesuffix("events/"), body, format="json")
                 assert edited.status_code == 200, edited.json()
             set_member_property_access(team=self.team, membership=self.organization_membership, access=access)
 
-            response = self.client.get(url)
+            with time_machine.travel(read_at, tick=False):
+                response = self.client.get(url)
 
         assert response.status_code == 200, response.json()
         events = response.json()
         events = events["results"] if api == "logs" else events
-        count_field = "result_count" if api == "logs" else "value"
-        assert [
-            (event["state"] if api == "platform" else event["state_after"], event[count_field])
-            for event in events
-            if event["kind"] == "check"
-        ] == [("firing", expected)]
+        checks = [event for event in events if event["kind"] == "check"]
+        if api == "logs":
+            breached = None if expected is None else True
+            assert [(e["state_after"], e["result_count"], e["threshold_breached"]) for e in checks] == [
+                ("firing", expected, breached)
+            ]
+        else:
+            assert [(e["state"], e["value"]) for e in checks] == [("firing", expected)]

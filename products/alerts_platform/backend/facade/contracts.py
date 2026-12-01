@@ -1316,6 +1316,8 @@ class PlatformAlertConfigurationView:
     annotations: dict[str, str] = field(default_factory=dict)
     created_by_id: int | None = None
     first_enabled_at: datetime | None = None
+    # When what the alert reads last changed. Null when that is unknown.
+    reads_changed_at: datetime | None = None
 
     @property
     def destination_alert_id(self) -> UUID:
@@ -2204,6 +2206,21 @@ class LegacyEventEmitter(Protocol):
         announcement: EvaluationAnnouncement,
         emissions: Sequence[LegacyEventEmission],
     ) -> None: ...
+
+
+class SourceValueWithholder(Protocol):
+    """Whether a delivery must leave the checks' values out, because someone who set up where it goes may
+    no longer see what the alert counts. A source registers one when its alerts can count data that
+    access rules hide. Raising withholds the values."""
+
+    def __call__(
+        self,
+        *,
+        team_id: int,
+        destination_alert_id: str,
+        alert_creator_id: int | None,
+        source_configs: Sequence[dict[str, Any]],
+    ) -> bool: ...
 
 
 # Comparison against a source's own stack.

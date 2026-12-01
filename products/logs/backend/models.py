@@ -1,12 +1,14 @@
 from __future__ import annotations
 
+import copy
 from datetime import UTC, datetime, timedelta
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Any, Final
 
 from django.contrib.postgres.fields import ArrayField
 from django.core.exceptions import ValidationError
 from django.db import models
 from django.db.models import Value
+from django.utils import timezone
 
 from posthog.helpers.encrypted_fields import EncryptedTextField
 from posthog.models.activity_logging.model_activity import ModelActivityMixin
@@ -248,6 +250,9 @@ CHECK_INTERVAL_MINUTES: Final = 5
 CONDITION_FIELDS: Final = ("threshold_count", "threshold_operator", "window_minutes")
 
 
+_NOT_LOADED: Final = object()
+
+
 def _no_logs_row(*_: object, **__: object) -> None:
     raise RuntimeError("This logs alert has no logs row. Write it through the platform.")
 
@@ -323,6 +328,10 @@ class LogsAlertConfiguration(ModelActivityMixin, CreatedMetaFields, UpdatedMetaF
     )
     # When the platform took the alert. The logs API reads the logs row's check history only from before then.
     owner_changed_at = models.DateTimeField(null=True, blank=True)
+    # When `filters` last changed. Null on a row last saved before the column existed, when nothing says which
+    # logs its older checks counted.
+    reads_changed_at = models.DateTimeField(null=True, blank=True)
+    _loaded_filters: object
 
     class Meta:
         db_table = "logs_logsalertconfiguration"
@@ -332,6 +341,25 @@ class LogsAlertConfiguration(ModelActivityMixin, CreatedMetaFields, UpdatedMetaF
                 name="logs_alert_scheduler_idx",
             ),
         ]
+
+    @classmethod
+    def from_db(cls, db: str | None, field_names: Any, values: Any) -> LogsAlertConfiguration:
+        alert = super().from_db(db, field_names, values)
+        alert._loaded_filters = copy.deepcopy(alert.__dict__.get("filters", _NOT_LOADED))
+        return alert
+
+    def save(self, *args: Any, **kwargs: Any) -> None:
+        update_fields = kwargs.get("update_fields")
+        if (
+            (update_fields is None or "filters" in update_fields)
+            and "filters" in self.__dict__
+            and (self._state.adding or self.filters != getattr(self, "_loaded_filters", _NOT_LOADED))
+        ):
+            self.reads_changed_at = timezone.now()
+            if update_fields is not None:
+                kwargs["update_fields"] = {*update_fields, "reads_changed_at"}
+        super().save(*args, **kwargs)
+        self._loaded_filters = copy.deepcopy(self.__dict__.get("filters", _NOT_LOADED))
 
     @property
     def platform_owned(self) -> bool:
@@ -374,6 +402,7 @@ class LogsAlertConfiguration(ModelActivityMixin, CreatedMetaFields, UpdatedMetaF
             owner_changed_at=view.created_at,
             created_by_id=view.created_by_id,
             first_enabled_at=view.first_enabled_at,
+            reads_changed_at=view.reads_changed_at,
             created_at=view.created_at,
             updated_at=view.updated_at,
         )

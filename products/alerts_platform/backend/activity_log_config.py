@@ -15,6 +15,7 @@ FIELD_EXCLUSIONS = {
     # The reverse relations read through team-scoped managers, which fail a save outside a request.
     "PlatformAlertConfiguration": [
         *platform_alert_runtime_fields,
+        "reads_changed_at",
         "alerts",
         "threads",
         "delivery_paths",
@@ -25,5 +26,5 @@ FIELD_EXCLUSIONS = {
 
 
 SIGNAL_EXCLUSIONS = {
-    "PlatformAlertConfiguration": platform_alert_runtime_fields,
+    "PlatformAlertConfiguration": [*platform_alert_runtime_fields, "reads_changed_at"],
 }

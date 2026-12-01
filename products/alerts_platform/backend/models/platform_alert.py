@@ -8,19 +8,26 @@ configuration already holds in this app. The prefix names what the rows are for:
 source configures on the shared platform, rather than one product's own table.
 """
 
+import copy
 from collections.abc import Collection
-from typing import Any
+from typing import Any, Final
 from uuid import UUID
 
 from django.contrib.postgres.fields import ArrayField
 from django.db import models
+from django.utils import timezone
 
 from posthog.helpers.encrypted_fields import EncryptedJSONStringField
 from posthog.models.activity_logging.model_activity import ModelActivityMixin
 from posthog.models.scoping.root_mixin import TeamScopedRootMixin
 from posthog.models.utils import UUIDModel
 
-from products.alerts_platform.backend.facade.contracts import MAX_HOLD_REASON_LENGTH, DestinationType, Grouping
+from products.alerts_platform.backend.facade.contracts import (
+    MAX_HOLD_REASON_LENGTH,
+    SOURCE_CONDITION_KEY,
+    DestinationType,
+    Grouping,
+)
 from products.alerts_platform.backend.facade.enums import (
     DeliveryPath,
     HoldRelease,
@@ -41,6 +48,20 @@ def single_instance_grouping() -> dict[str, object]:
 def source_kind_choices() -> list[tuple[str, str]]:
     # A callable, so a new source does not write a state-only migration for its choice.
     return PlatformAlertConfigurationSourceKind.choices
+
+
+_NOT_LOADED: Final = object()
+
+
+def source_config_reads(source_config: object) -> object:
+    """What a `source_config` reads: all of it but its condition."""
+    if not isinstance(source_config, dict):
+        return copy.deepcopy(source_config)
+    return copy.deepcopy({key: value for key, value in source_config.items() if key != SOURCE_CONDITION_KEY})
+
+
+def _reads_of(configuration: "PlatformAlertConfiguration") -> object:
+    return source_config_reads(configuration.__dict__.get("source_config", _NOT_LOADED))
 
 
 class PlatformAlertConfiguration(ModelActivityMixin, TeamScopedRootMixin, UUIDModel):
@@ -135,8 +156,30 @@ class PlatformAlertConfiguration(ModelActivityMixin, TeamScopedRootMixin, UUIDMo
     owner_changed_at = models.DateTimeField(null=True, blank=True)
     labels = models.JSONField(default=dict, db_default={})
     annotations = models.JSONField(default=dict, db_default={})
+    # When `source_config` last changed outside its condition. Null on a row last saved before the column
+    # existed, when nothing says what its older checks read.
+    reads_changed_at = models.DateTimeField(null=True, blank=True)
+    _loaded_reads: object
 
     activity_logging_on_delete = True
+
+    @classmethod
+    def from_db(cls, db: str | None, field_names: Any, values: Any) -> "PlatformAlertConfiguration":
+        configuration = super().from_db(db, field_names, values)
+        configuration._loaded_reads = _reads_of(configuration)
+        return configuration
+
+    def save(self, *args: Any, **kwargs: Any) -> None:
+        update_fields = kwargs.get("update_fields")
+        if (update_fields is None or "source_config" in update_fields) and (
+            "source_config" in self.__dict__
+            and (self._state.adding or _reads_of(self) != getattr(self, "_loaded_reads", _NOT_LOADED))
+        ):
+            self.reads_changed_at = timezone.now()
+            if update_fields is not None:
+                kwargs["update_fields"] = {*update_fields, "reads_changed_at"}
+        super().save(*args, **kwargs)
+        self._loaded_reads = _reads_of(self)
 
     @property
     def destination_alert_id(self) -> UUID:

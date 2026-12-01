@@ -19,6 +19,7 @@ from products.alerts_platform.backend.facade.api import (
     due_checks,
     get_configuration,
     record_outcomes,
+    refresh_settings,
     reset_broken,
     runtime_by_public_id,
     slot_of,
@@ -996,6 +997,31 @@ class TestPlatformAlertLifecycle(ClickhouseTestMixin, APIBaseTest):
 
         copy(None)
         assert snooze_seen_by_check() == ("firing", None)
+
+    @parameterized.expand(
+        [
+            ("filters_changed", {"filters": {"serviceNames": ["checkout"]}}, True),
+            ("condition_changed", {"condition": {"threshold_count": 9}}, False),
+        ]
+    )
+    def test_a_refresh_stamps_when_what_the_copy_reads_changed(
+        self, _name: str, change: dict[str, Any], stamped: bool
+    ) -> None:
+        legacy_id = uuid4()
+        with time_machine.travel(self.cutoff, tick=False):
+            self._copy(legacy_id)
+        with team_scope(self.team.id):
+            copied = PlatformAlertConfiguration.objects.get(legacy_configuration_id=legacy_id)
+        upsert = self._upsert(legacy_id)
+        later = self.cutoff + timedelta(hours=1)
+        with time_machine.travel(later, tick=False):
+            refresh_settings(
+                self.team.id, copied.id, dataclasses.replace(upsert, source_config={**upsert.source_config, **change})
+            )
+
+        with team_scope(self.team.id):
+            copied.refresh_from_db()
+        assert copied.reads_changed_at == (later if stamped else self.cutoff)
 
     def test_a_source_turned_back_on_restarts_a_broken_copy_past_any_check_in_flight(self) -> None:
         legacy_id = uuid4()

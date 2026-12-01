@@ -239,6 +239,13 @@ def set_source_config(configuration_id: UUID, source_config: dict[str, Any]) -> 
     PlatformAlertConfiguration.objects.filter(id=configuration_id).update(source_config=source_config)
 
 
+def forget_reads_changed_at(configuration_id: UUID) -> None:
+    """Clear when a configuration's reads last changed, as a row last saved before that was stored leaves it.
+    The caller holds the team scope."""
+    # nosemgrep: idor-lookup-without-team — fail-closed model; the caller holds the team scope
+    PlatformAlertConfiguration.objects.filter(id=configuration_id).update(reads_changed_at=None)
+
+
 def set_snooze_until(configuration_id: UUID, snooze_until: datetime | None) -> None:
     """Set a configuration's mute as it is, with no schedule change, as an expired snooze leaves it. The
     caller holds the team scope."""

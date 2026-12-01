@@ -10,10 +10,12 @@ import structlog
 
 from posthog.dataclasses import frozen
 from posthog.models import Team
+from posthog.sync import database_sync_to_async_pool
 
 from products.alerts_platform.backend.facade.api import list_configurations, owned_copies_by_legacy_id
 from products.alerts_platform.backend.facade.contracts import PlatformAlertConfigurationView, SourceKind
 from products.logs.backend.alert_state_machine import NotificationAction
+from products.logs.backend.pipeline_log_access import counts_hidden_from_team, reads_pipeline_logs
 from products.logs.backend.platform_source_config import filters_of
 from products.signals.backend.facade.api import emit_signal
 
@@ -123,10 +125,10 @@ def build_signal_description(na: NotifiedAlert) -> str:
         scope += f" Group: {group}."
 
     if na.action == "firing":
+        observed = f" (observed {na.result_count})" if na.result_count is not None else ""
         return (
             f'Logs alert "{na.alert_name}" is firing: log count went {na.threshold_operator} '
-            f"the threshold of {na.threshold_count} over a {na.window_minutes}m window "
-            f"(observed {na.result_count}).{scope}"
+            f"the threshold of {na.threshold_count} over a {na.window_minutes}m window{observed}.{scope}"
         )
     return (
         f'Logs alert "{na.alert_name}" was auto-disabled (broken) after '
@@ -136,6 +138,15 @@ def build_signal_description(na: NotifiedAlert) -> str:
 
 async def emit_alert_state_change_signal(team: Team, na: NotifiedAlert) -> bool:
     """Emit one logs-alert signal. Returns True on success. Never raises."""
+    # Everyone with inbox access reads a signal, including members whose property access hides pipeline logs.
+    if na.result_count is not None and reads_pipeline_logs(na.filters):
+        try:
+            hidden = await database_sync_to_async_pool(counts_hidden_from_team)(team_id=na.team_id, filters=na.filters)
+        except Exception:
+            logger.exception("Failed to read property access rules for a logs alert signal", alert_id=na.alert_id)
+            hidden = True
+        if hidden:
+            na = dataclasses.replace(na, result_count=None)
     description = build_signal_description(na)
     extra = build_signal_extra(na)
 

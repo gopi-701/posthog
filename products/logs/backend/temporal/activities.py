@@ -76,6 +76,7 @@ from products.logs.backend.alert_utils import (
     next_allowed_check_at,
 )
 from products.logs.backend.models import LogsAlertConfiguration, LogsAlertEvent
+from products.logs.backend.pipeline_log_access import delivered_counts_hidden
 from products.logs.backend.temporal.constants import (
     EMIT_SIGNAL_CONCURRENCY,
     MAX_ALERT_COHORT_SIZE,
@@ -1547,6 +1548,17 @@ def _produce_alert_internal_event(
     )
 
 
+def _delivered_count(alert: LogsAlertConfiguration, result_count: int | None) -> int | None:
+    try:
+        hidden = delivered_counts_hidden(
+            team_id=alert.team_id, alert_id=str(alert.id), alert_creator_id=alert.created_by_id, filters=[alert.filters]
+        )
+    except Exception:
+        logger.exception("Could not read who may see this alert's count", alert_id=str(alert.id))
+        hidden = True
+    return None if hidden else result_count
+
+
 def _emit_alert_event(
     alert: LogsAlertConfiguration,
     event_name: str,
@@ -1563,7 +1575,7 @@ def _emit_alert_event(
         threshold_count=alert.threshold_count,
         threshold_operator=alert.threshold_operator,
         window_minutes=alert.window_minutes,
-        result_count=check_result.result_count,
+        result_count=_delivered_count(alert, check_result.result_count),
         filters=alert.filters,
         date_from=date_from,
         date_to=date_to,

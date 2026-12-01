@@ -5,5 +5,6 @@ SIGNAL_EXCLUSIONS = {
         "last_checked_at",
         "consecutive_failures",
         "state",
+        "reads_changed_at",
     ],
 }

@@ -337,6 +337,15 @@ def list_active_alert_destinations(
     )
 
 
+def active_alert_destination_creator_ids(
+    *, team_id: int, alert_id: str, allowed_event_ids: Collection[str]
+) -> frozenset[int | None]:
+    """Who created each of the alert's active destinations. None for a destination with no creator."""
+    return destinations.active_alert_destination_creator_ids(
+        team_id=team_id, alert_id=alert_id, allowed_event_ids=allowed_event_ids
+    )
+
+
 def serialize_deliveries(deliveries: Sequence[AlertDelivery]) -> list[dict[str, Any]]:
     """Delivery receipts in the shape an alert check stores them in."""
     return [asdict(delivery) for delivery in deliveries]

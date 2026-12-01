@@ -5,7 +5,8 @@ Each hook imports the logs models on its first call, because `ready()` runs in e
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from collections.abc import Sequence
+from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 if TYPE_CHECKING:
@@ -48,3 +49,17 @@ def _owned_copy(team_id: int, alert_id: UUID) -> PlatformAlertConfigurationView 
         team_id=team_id, source_kind=SourceKind.LOGS, legacy_configuration_ids=[alert_id]
     )
     return copies.get(alert_id)
+
+
+def logs_counts_withheld(
+    *, team_id: int, destination_alert_id: str, alert_creator_id: int | None, source_configs: Sequence[dict[str, Any]]
+) -> bool:
+    from products.logs.backend.pipeline_log_access import delivered_counts_hidden  # noqa: PLC0415
+    from products.logs.backend.platform_source_config import filters_of  # noqa: PLC0415
+
+    return delivered_counts_hidden(
+        team_id=team_id,
+        alert_id=destination_alert_id,
+        alert_creator_id=alert_creator_id,
+        filters=[filters_of(source_config) for source_config in source_configs],
+    )

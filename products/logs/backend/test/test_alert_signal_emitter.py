@@ -117,6 +117,31 @@ class TestEmitAlertStateChangeSignal:
         assert kwargs["extra"]["action"] == "firing"
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "services,team_has_rules,expected_count",
+        [
+            (["posthog-internal-hog-functions"], True, None),
+            ([], True, None),
+            (["checkout"], True, 250),
+            (["posthog-internal-hog-functions"], False, 250),
+        ],
+    )
+    async def test_pipeline_log_count_left_out_under_property_rules(self, services, team_has_rules, expected_count):
+        na = dataclasses.replace(_notified("firing"), filters={"serviceNames": services})
+        with (
+            patch(
+                "products.logs.backend.pipeline_log_access.access_control_api.team_has_property_access_rules",
+                return_value=team_has_rules,
+            ),
+            patch("products.logs.backend.alert_signal_emitter.emit_signal", new=AsyncMock()) as mock_emit,
+        ):
+            await emit_alert_state_change_signal(MagicMock(spec=Team), na)
+
+        kwargs = mock_emit.call_args.kwargs
+        assert kwargs["extra"]["result_count"] == expected_count
+        assert ("observed" in kwargs["description"]) == (expected_count is not None)
+
+    @pytest.mark.asyncio
     async def test_swallows_emit_signal_failure(self):
         with patch(
             "products.logs.backend.alert_signal_emitter.emit_signal",

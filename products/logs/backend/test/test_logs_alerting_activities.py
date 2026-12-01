@@ -18,8 +18,10 @@ from posthog.hogql.errors import QueryError
 from posthog.clickhouse.client import sync_execute
 from posthog.errors import CHQueryErrorUnknownFunction, QueryErrorCategory
 from posthog.exceptions import ClickHouseQueryTimeOut
+from posthog.models import OrganizationMembership, User
 from posthog.slo.types import SloOperation, SloOutcome
 
+from products.access_control.backend.facade.testing import PropertyAccess, set_member_property_access
 from products.cdp.backend.models.hog_functions.hog_function import HogFunction
 from products.logs.backend.alert_check_query import AlertCheckQuery, BatchedBucketedResult, BucketedCount
 from products.logs.backend.alert_signal_emitter import AlertSignalAction, NotifiedAlert
@@ -963,6 +965,46 @@ class TestEvaluateSingleAlert(APIBaseTest):
         _evaluate_and_save_one(alert, now, stats)
 
         assert mock_produce.call_args.kwargs["team_id"] == self.team.id
+
+    @parameterized.expand(
+        [
+            ("creator_restricted", "posthog-internal-hog-functions", "restricted", None, None),
+            ("creator_restricted_on_app_logs", "test-service", "restricted", None, 50),
+            ("creator_granted", "posthog-internal-hog-functions", "granted", None, 50),
+            ("destination_added_by_restricted_member", "posthog-internal-hog-functions", "granted", "member", None),
+            ("destination_added_by_admin", "posthog-internal-hog-functions", "granted", "admin", 50),
+        ]
+    )
+    @time_machine.travel("2025-01-01T00:01:00Z", tick=False)
+    @patch("products.logs.backend.temporal.activities.AlertCheckQuery")
+    @patch("products.logs.backend.temporal.activities.produce_alert_internal_event")
+    def test_firing_event_leaves_out_a_pipeline_count_a_restricted_member_set_up(
+        self,
+        _name: str,
+        service: str,
+        creator_access: PropertyAccess,
+        destination_creator_level: str | None,
+        expected_count: int | None,
+        mock_produce: MagicMock,
+        mock_query_cls: MagicMock,
+    ) -> None:
+        _mock_buckets(mock_query_cls, [50])
+        alert = self._make_alert(created_by=self.user, filters={"serviceNames": [service]})
+        set_member_property_access(team=self.team, membership=self.organization_membership, access=creator_access)
+        if destination_creator_level is not None:
+            level = (
+                OrganizationMembership.Level.ADMIN
+                if destination_creator_level == "admin"
+                else OrganizationMembership.Level.MEMBER
+            )
+            other = User.objects.create_and_join(self.organization, "destination-owner@example.com", None, level=level)
+            _add_incident_destination(alert)
+            HogFunction.objects.filter(team_id=self.team.id).update(created_by=other)
+
+        _evaluate_and_save_one(alert, datetime(2025, 1, 1, 0, 1, 0, tzinfo=UTC), _make_stats())
+
+        firing = [c.kwargs for c in mock_produce.call_args_list if c.kwargs.get("event_name") == "$logs_alert_firing"]
+        assert [event["properties"]["result_count"] for event in firing] == [expected_count]
 
     @time_machine.travel("2025-01-01T00:01:00Z", tick=False)
     @patch("products.logs.backend.temporal.activities.AlertCheckQuery")
