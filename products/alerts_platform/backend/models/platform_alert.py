@@ -10,7 +10,7 @@ source configures on the shared platform, rather than one product's own table.
 
 import copy
 from collections.abc import Collection
-from typing import Any, Final
+from typing import Any, Final, Self
 from uuid import UUID
 
 from django.contrib.postgres.fields import ArrayField
@@ -164,8 +164,8 @@ class PlatformAlertConfiguration(ModelActivityMixin, TeamScopedRootMixin, UUIDMo
     activity_logging_on_delete = True
 
     @classmethod
-    def from_db(cls, db: str | None, field_names: Any, values: Any) -> "PlatformAlertConfiguration":
-        configuration = super().from_db(db, field_names, values)
+    def from_db(cls, db: str | None, field_names: Collection[str], values: Collection[Any], **kwargs: Any) -> Self:
+        configuration = super().from_db(db, field_names, values, **kwargs)
         configuration._loaded_reads = _reads_of(configuration)
         return configuration
 

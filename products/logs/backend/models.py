@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 import copy
+from collections.abc import Collection
 from datetime import UTC, datetime, timedelta
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Any, Final, Self
 
 from django.contrib.postgres.fields import ArrayField
 from django.core.exceptions import ValidationError
@@ -343,8 +344,8 @@ class LogsAlertConfiguration(ModelActivityMixin, CreatedMetaFields, UpdatedMetaF
         ]
 
     @classmethod
-    def from_db(cls, db: str | None, field_names: Any, values: Any) -> LogsAlertConfiguration:
-        alert = super().from_db(db, field_names, values)
+    def from_db(cls, db: str | None, field_names: Collection[str], values: Collection[Any], **kwargs: Any) -> Self:
+        alert = super().from_db(db, field_names, values, **kwargs)
         alert._loaded_filters = copy.deepcopy(alert.__dict__.get("filters", _NOT_LOADED))
         return alert
 
