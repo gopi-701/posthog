@@ -1,4 +1,4 @@
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, time, timedelta
 from uuid import NAMESPACE_URL, UUID, uuid5
 from zoneinfo import ZoneInfo
 
@@ -53,7 +53,8 @@ RANK = {
     "opened": 8,
     "clicked": 9,
 }
-NOW = datetime(2026, 6, 15, 12, 0, 0, tzinfo=UTC)
+# ClickHouse evaluates retention against its own clock, even while the test freezes Python time.
+NOW = datetime.now(UTC).replace(hour=12, minute=0, second=0, microsecond=0)
 SLOW_SEND_MINUTES_AGO = 12 * 24 * 60
 DELAYED_SEND_MINUTES_AGO = 15 * 24 * 60
 IMPACT_COUNTS = {
@@ -75,6 +76,10 @@ SMALL_MAX_QUERY_SIZE = 16 * 1024
 TIED_SENDS = 30
 SENDS_PAST_THE_CAP = 10_001
 QUERY_SIZE_FOR_EVERY_CAPPED_SEND = 4 * 1024 * 1024
+
+
+def _wire_timestamp(value: datetime) -> str:
+    return value.astimezone(UTC).isoformat().replace("+00:00", "Z")
 
 
 @time_machine.travel(NOW, tick=False)
@@ -637,10 +642,20 @@ class TestTransactionalEmailLog(ClickhouseTestMixin, APIBaseTest):
         ]
 
     def test_counts_sends_over_time_in_the_project_timezone_with_the_period_before(self, _flag):
-        self.team.timezone = "Europe/Prague"
+        project_timezone = ZoneInfo("Europe/Prague")
+        self.team.timezone = project_timezone.key
         self.team.save()
-        # 22:30 UTC on June 12 is already June 13 in Prague.
-        self._send(60 * 61 + 30, "late@example.com", [("sent", 1, ""), ("delivered", 2, "")])
+        project_today = NOW.astimezone(project_timezone).date()
+
+        def project_midnight(days_ago: int) -> datetime:
+            return datetime.combine(project_today - timedelta(days=days_ago), time.min, tzinfo=project_timezone)
+
+        self._send(
+            0,
+            "late@example.com",
+            [("sent", 1, ""), ("delivered", 2, "")],
+            at=project_midnight(2).astimezone(UTC) + timedelta(minutes=30),
+        )
         self._send(60 * 26, "a@example.com", [("sent", 1, ""), ("bounced", 2, "hard")])
         self._send(60 * 26, "b@example.com", [("failed", 1, "provider_error")])
         self._send(60 * 24 * 5, "before@example.com", [("sent", 1, ""), ("delivered", 2, "")])
@@ -656,11 +671,11 @@ class TestTransactionalEmailLog(ClickhouseTestMixin, APIBaseTest):
             for bucket in body["buckets"]
         }
         assert by_day == {
-            "2026-06-10T22:00:00Z": (0, 0, 0),
-            "2026-06-11T22:00:00Z": (0, 0, 0),
-            "2026-06-12T22:00:00Z": (1, 0, 0),
-            "2026-06-13T22:00:00Z": (1, 1, 1),
-            "2026-06-14T22:00:00Z": (0, 0, 0),
+            _wire_timestamp(project_midnight(4)): (0, 0, 0),
+            _wire_timestamp(project_midnight(3)): (0, 0, 0),
+            _wire_timestamp(project_midnight(2)): (1, 0, 0),
+            _wire_timestamp(project_midnight(1)): (1, 1, 1),
+            _wire_timestamp(project_midnight(0)): (0, 0, 0),
         }
         assert body["previous"]["sent"] == 1
 
@@ -986,14 +1001,26 @@ class TestTransactionalEmailLog(ClickhouseTestMixin, APIBaseTest):
         listed = self._impact_sessions(date_from=(NOW - timedelta(days=1)).isoformat())
 
         first_pageviews = {
-            "a-session": {"session_id": "a-session", "message_id": a, "first_pageview_at": "2026-06-15T11:10:00Z"},
-            "b-session": {"session_id": "b-session", "message_id": b, "first_pageview_at": "2026-06-15T11:40:00Z"},
+            "a-session": {
+                "session_id": "a-session",
+                "message_id": a,
+                "first_pageview_at": _wire_timestamp(NOW - timedelta(minutes=50)),
+            },
+            "b-session": {
+                "session_id": "b-session",
+                "message_id": b,
+                "first_pageview_at": _wire_timestamp(NOW - timedelta(minutes=20)),
+            },
             "b-tied-session": {
                 "session_id": "b-tied-session",
                 "message_id": b,
-                "first_pageview_at": "2026-06-15T11:40:00Z",
+                "first_pageview_at": _wire_timestamp(NOW - timedelta(minutes=20)),
             },
-            "old-session": {"session_id": "old-session", "message_id": b, "first_pageview_at": "2026-06-15T10:20:00Z"},
+            "old-session": {
+                "session_id": "old-session",
+                "message_id": b,
+                "first_pageview_at": _wire_timestamp(NOW - timedelta(minutes=100)),
+            },
         }
         assert listed == {"sessions": [first_pageviews[session] for session in expected], "has_more": False}
 
@@ -1013,7 +1040,7 @@ class TestTransactionalEmailLog(ClickhouseTestMixin, APIBaseTest):
         assert listed["sessions"][0] == {
             "session_id": "tied-sends-session",
             "message_id": sends[0],
-            "first_pageview_at": "2026-06-15T11:50:00Z",
+            "first_pageview_at": _wire_timestamp(NOW - timedelta(minutes=10)),
         }
         assert [session["session_id"] for session in listed["sessions"][1:]] == sorted(tied_sessions, reverse=True)[
             :199
@@ -1034,7 +1061,11 @@ class TestTransactionalEmailLog(ClickhouseTestMixin, APIBaseTest):
 
         assert listed == {
             "sessions": [
-                {"session_id": "earlier-session", "message_id": message_id, "first_pageview_at": "2026-06-15T10:20:00Z"}
+                {
+                    "session_id": "earlier-session",
+                    "message_id": message_id,
+                    "first_pageview_at": _wire_timestamp(NOW - timedelta(minutes=100)),
+                }
             ],
             "has_more": False,
         }
@@ -1100,7 +1131,11 @@ class TestTransactionalEmailLog(ClickhouseTestMixin, APIBaseTest):
 
         assert listed == {
             "sessions": [
-                {"session_id": "older-session", "message_id": older_send, "first_pageview_at": "2026-06-15T10:20:00Z"}
+                {
+                    "session_id": "older-session",
+                    "message_id": older_send,
+                    "first_pageview_at": _wire_timestamp(NOW - timedelta(minutes=100)),
+                }
             ],
             "has_more": False,
         }
@@ -1126,7 +1161,7 @@ class TestTransactionalEmailLog(ClickhouseTestMixin, APIBaseTest):
                 {
                     "session_id": "newest-send-session",
                     "message_id": newest_send,
-                    "first_pageview_at": "2026-06-15T11:30:00Z",
+                    "first_pageview_at": _wire_timestamp(NOW - timedelta(minutes=30)),
                 }
             ],
             "has_more": True,
@@ -1177,7 +1212,7 @@ class TestTransactionalEmailLog(ClickhouseTestMixin, APIBaseTest):
                 {
                     "session_id": "last-send-read-session",
                     "message_id": last_send_read,
-                    "first_pageview_at": "2026-06-15T11:40:00Z",
+                    "first_pageview_at": _wire_timestamp(NOW - timedelta(minutes=20)),
                 }
             ],
             "has_more": True,
