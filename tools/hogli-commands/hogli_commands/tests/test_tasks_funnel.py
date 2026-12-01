@@ -125,7 +125,7 @@ def system(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> System:
         fake.spawned.append(list(argv))
         return SimpleNamespace(pid=_FORWARD_PID, poll=lambda: None)
 
-    def token_status(_host: str, _token: str) -> dict[str, Any]:
+    def token_status(_host: str, _token: str, *, timeout_seconds: float) -> dict[str, Any]:
         return {"status": "live", "expires_at": (datetime.now(UTC) + timedelta(days=5)).isoformat()}
 
     def mint_token(_host: str, **_kwargs: Any) -> dict[str, Any]:
@@ -155,7 +155,7 @@ def system(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> System:
     monkeypatch.setattr(funnel.secrets_lend, "REFERENCES_FILE", tmp_path / "no-references.env")
     monkeypatch.setattr(funnel.secrets_lend, "get_workspace_shares", lambda _name: fake.shares)
     monkeypatch.setattr(funnel.coder, "_coder_bin", lambda: "/bin/coder")
-    monkeypatch.setattr(funnel, "resolve_workspace_name", lambda target: (target, None))
+    monkeypatch.setattr(_shared, "resolve_devbox", lambda target: target)
     monkeypatch.setattr(_shared.gateway, "token_status", token_status)
     monkeypatch.setattr(_shared.gateway, "mint_token", mint_token)
     return fake

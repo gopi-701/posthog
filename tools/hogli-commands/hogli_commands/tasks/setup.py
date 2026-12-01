@@ -20,6 +20,8 @@ from hogli_commands.tasks._shared import (
     ALL_PRODUCTS,
     ENV,
     ENV_LOCAL,
+    FUNNEL_API_PORT,
+    FUNNEL_MCP_PORT,
     GATEWAY_PRODUCT,
     GATEWAY_URL,
     LEGACY_KEYS,
@@ -31,6 +33,8 @@ from hogli_commands.tasks._shared import (
     disable_reason,
     echo,
     effective,
+    funnel_urls,
+    mask_secret,
     mint_token,
     parsed_env,
     print_check,
@@ -270,8 +274,9 @@ def build_plan(
     if funnel_dns is None:
         remaining["funnel"] = FUNNEL_STEP
     else:
-        desired["SANDBOX_API_URL"] = Desired(f"https://{funnel_dns}", "Tailscale Funnel on port 443")
-        desired["SANDBOX_MCP_URL"] = Desired(f"https://{funnel_dns}:10000/mcp", "Tailscale Funnel on port 10000")
+        urls = funnel_urls(funnel_dns)
+        desired["SANDBOX_API_URL"] = Desired(urls["SANDBOX_API_URL"], f"Tailscale Funnel on port {FUNNEL_API_PORT}")
+        desired["SANDBOX_MCP_URL"] = Desired(urls["SANDBOX_MCP_URL"], f"Tailscale Funnel on port {FUNNEL_MCP_PORT}")
 
     example_values = env_file.values(example)
     rows = [_row(parsed, key, want, example_values.get(key, [])) for key, want in desired.items()]
@@ -467,10 +472,7 @@ def _show(key: str, value: str | None, missing: str) -> str:
         return "(empty)"
     if key not in SECRET_KEYS:
         return value
-    if len(value) <= 12:
-        return "…"
-    prefix = value[: value.index("_") + 1] if "_" in value[:5] else ""
-    return f"{prefix}…{value[-4:]}"
+    return mask_secret(value)
 
 
 def _confirm(changes: tuple[Row, ...], *, interactive: bool, yes: bool, force: bool) -> None:

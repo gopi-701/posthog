@@ -177,20 +177,35 @@ def _allowed_host(host: str) -> str:
     )
 
 
-def token_status(host: str, token: str) -> dict[str, Any]:
-    return _post(host, _STATUS_PATH, {"token": token}, expected=200, action="token status lookup")
+def token_status(host: str, token: str, *, timeout_seconds: float = _HTTP_TIMEOUT_SECONDS) -> dict[str, Any]:
+    return _post(
+        host,
+        _STATUS_PATH,
+        {"token": token},
+        expected=200,
+        action="token status lookup",
+        timeout_seconds=timeout_seconds,
+    )
 
 
 def _exchange(host: str, *, code: str, verifier: str) -> dict[str, Any]:
     return _post(host, _EXCHANGE_PATH, {"code": code, "code_verifier": verifier}, expected=201, action="token exchange")
 
 
-def _post(host: str, path: str, payload: dict[str, str], *, expected: int, action: str) -> dict[str, Any]:
+def _post(
+    host: str,
+    path: str,
+    payload: dict[str, str],
+    *,
+    expected: int,
+    action: str,
+    timeout_seconds: float = _HTTP_TIMEOUT_SECONDS,
+) -> dict[str, Any]:
     try:
         response = requests.post(
             f"{host}{path}",
             json=payload,
-            timeout=_HTTP_TIMEOUT_SECONDS,
+            timeout=timeout_seconds,
             allow_redirects=False,
         )
     except requests.RequestException as error:

@@ -6,6 +6,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Literal
 
 import click
 
@@ -23,11 +24,52 @@ ALL_PRODUCTS = "*"
 TOKEN_KEY = "SANDBOX_AI_GATEWAY_DEV_TOKEN"
 TOKEN_TTL_SECONDS = 7 * 24 * 60 * 60
 TOKEN_REFRESH_WINDOW = timedelta(days=1)
+TOKEN_STATUS_TIMEOUT_SECONDS = 30.0
+FUNNEL_API_PORT = 443
+FUNNEL_MCP_PORT = 10000
+DEVBOX_API_PORT = 28011
+DEVBOX_MCP_PORT = 28787
+PROBE_TIMEOUT_SECONDS = 10
+PROBE_AUTHORIZATION = "Bearer hogli-tasks-funnel-probe"
 MODAL_KEYS = ("MODAL_TOKEN_ID", "MODAL_TOKEN_SECRET")
 LOCAL_HOSTS = ("localhost", "127.0.0.1", "host.docker.internal")
 LEGACY_KEYS = ("SANDBOX_LLM_GATEWAY_URL", "SANDBOX_AI_GATEWAY_WORKER_URL")
 RESTART_COMMAND = "hogli stop && hogli up -d"
 OUTPUT_WIDTH = 100
+
+TokenState = Literal["live", "expiring", "unchecked", "dead"]
+
+
+@dataclass(frozen=True)
+class TokenHealth:
+    state: TokenState
+    problem: str | None
+    expires_at: datetime | None = None
+    remaining_usd: float | None = None
+    cap_usd: float | None = None
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class ProbeCheck:
+    name: str
+    method: str
+    url: str
+    authorized: bool
+    expected: int | None
+
+
+@dataclass(frozen=True, kw_only=True, slots=True)
+class Probe:
+    check: ProbeCheck
+    status: int | None
+
+    @property
+    def ok(self) -> bool:
+        if self.status is None:
+            return False
+        if self.check.expected is None:
+            return self.status != 404 and self.status < 500
+        return self.status == self.check.expected
 
 
 @dataclass(frozen=True)
@@ -81,23 +123,49 @@ def token_refresh_reason(current: str | None, refresh_token: bool) -> str | None
 
 
 def _token_problem(token: str) -> str | None:
+    return token_health(token, timeout_seconds=TOKEN_STATUS_TIMEOUT_SECONDS).problem
+
+
+def token_health(token: str, *, timeout_seconds: float) -> TokenHealth:
     if not token.startswith("phe_"):
-        return "not a phe_ token"
+        return TokenHealth("dead", "not a phe_ token")
     try:
-        status = gateway.token_status(posthog_auth.DEFAULT_HOST, token)
+        status = gateway.token_status(posthog_auth.DEFAULT_HOST, token, timeout_seconds=timeout_seconds)
     except click.ClickException as error:
-        return f"unchecked ({error.message})"
+        return TokenHealth("unchecked", f"unchecked ({error.message})")
     if status.get("status") != "live":
-        return f"{status.get('status')}"
+        return TokenHealth("dead", f"{status.get('status')}")
     try:
         expires_at = datetime.fromisoformat(str(status["expires_at"]))
     except (KeyError, ValueError):
-        return "no expiry"
+        return TokenHealth("dead", "no expiry")
     if expires_at.tzinfo is None:
         expires_at = expires_at.replace(tzinfo=UTC)
+    remaining_usd = _usd(status.get("remaining_usd"))
+    cap_usd = _usd(status.get("cap_usd"))
     if expires_at - datetime.now(UTC) < TOKEN_REFRESH_WINDOW:
-        return "expires within a day"
-    return None
+        return TokenHealth("expiring", "expires within a day", expires_at, remaining_usd, cap_usd)
+    return TokenHealth("live", None, expires_at, remaining_usd, cap_usd)
+
+
+def _usd(raw: object) -> float | None:
+    if not isinstance(raw, int | float | str):
+        return None
+    try:
+        return float(raw)
+    except ValueError:
+        return None
+
+
+def funnel_urls(dns: str) -> dict[str, str]:
+    return {"SANDBOX_API_URL": f"https://{dns}", "SANDBOX_MCP_URL": f"https://{dns}:{FUNNEL_MCP_PORT}/mcp"}
+
+
+def mask_secret(value: str) -> str:
+    if len(value) <= 12:
+        return "…"
+    prefix = value[: value.index("_") + 1] if "_" in value[:5] else ""
+    return f"{prefix}…{value[-4:]}"
 
 
 def token_step(problem: str) -> str:
@@ -187,3 +255,33 @@ def print_remaining(remaining: Mapping[str, str]) -> None:
 
 def print_done(text: str) -> None:
     echo(f"  {click.style('✓', fg='green')} {click.style(text, dim=True)}")
+
+
+def resolve_devbox(target: str) -> str:
+    from hogli_commands.devbox.cli import resolve_workspace_name
+
+    return resolve_workspace_name(target)[0]
+
+
+def port_open(port: int) -> bool:
+    from hogli_commands.devbox.cli import _local_port_is_available
+
+    return not _local_port_is_available(port)
+
+
+def probe(
+    check: ProbeCheck,
+    *,
+    timeout_seconds: float | tuple[float, float] = PROBE_TIMEOUT_SECONDS,
+) -> Probe:
+    import requests
+
+    headers = {"Authorization": PROBE_AUTHORIZATION} if check.authorized else {}
+    status: int | None
+    try:
+        status = requests.request(
+            check.method, check.url, headers=headers, timeout=timeout_seconds, allow_redirects=False
+        ).status_code
+    except requests.RequestException:
+        status = None
+    return Probe(check=check, status=status)
