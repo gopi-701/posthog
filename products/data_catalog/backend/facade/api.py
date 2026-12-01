@@ -30,6 +30,7 @@ from ..logic.metric_reads import (
 from ..logic.metric_search import SEARCH_DEFAULT_LIMIT, MetricSearchHit, MetricSearchResult, search_catalog
 from ..logic.metric_suggestions import (
     ProjectNotEligible,
+    ProposedMetricsCooldown,
     ProposedMetricsRunInFlight,
     dismiss_suggestion,
     metric_suggestions_for_reader,
@@ -108,6 +109,7 @@ __all__ = [
     "MetricRead",
     "MetricUsage",
     "ProjectNotEligible",
+    "ProposedMetricsCooldown",
     "ProposedMetricsRunInFlight",
     "ScanAlreadyRunning",
     "ScanCooldown",
