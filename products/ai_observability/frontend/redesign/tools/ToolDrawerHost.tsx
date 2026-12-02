@@ -8,6 +8,8 @@ import { teamLogic } from 'scenes/teamLogic'
 import { panelLayoutLogic } from '~/layout/panel-layout/panelLayoutLogic'
 
 import type { TraceListItemApi } from '../../generated/api.schemas'
+import { diagnosticsDrawerLogic } from '../diagnostics/diagnosticsDrawerLogic'
+import { toolRowOf } from '../diagnostics/diagnosticsDrawerReads'
 import { isDetailPanelFullWidth } from '../shared/components/DetailPanel'
 import { traceRowOf } from '../shared/drawerReads'
 import { TraceDrawerHost } from '../trace/TraceDrawerHost'
@@ -21,11 +23,11 @@ import { toolTraceMomentLoad } from './toolTraceMoment'
 const LIST_ID: TraceDrawerListId = 'tool-traces'
 
 export function ToolDrawerHost(): JSX.Element {
+    const drawer = diagnosticsDrawerLogic({ kind: 'tool' })
+    const { openKey, item, detailLoad } = useValues(drawer)
+    const { close, retry } = useActions(drawer)
     const {
-        openKey,
         openName,
-        item,
-        detailLoad,
         showsFailures,
         recentFailuresLoad,
         recentCallsLoad,
@@ -34,7 +36,7 @@ export function ToolDrawerHost(): JSX.Element {
         traceCalls,
         viewAllHref,
     } = useValues(toolDrawerLogic)
-    const { close, retry, setTraceSection } = useActions(toolDrawerLogic)
+    const { setTraceSection } = useActions(toolDrawerLogic)
     const { openTraceId } = useValues(traceDrawerLogic({ listId: LIST_ID }))
     const { openRow, close: closeTrace } = useActions(traceDrawerLogic({ listId: LIST_ID }))
     const { timezone } = useValues(teamLogic)
@@ -46,7 +48,7 @@ export function ToolDrawerHost(): JSX.Element {
         logicKey: 'tool-drawer',
         placement: 'left',
         persistent: true,
-        minSize: 400,
+        minSize: 480,
     }
     const { desiredSize } = useValues(resizerLogic(resizerProps))
 
@@ -64,12 +66,12 @@ export function ToolDrawerHost(): JSX.Element {
             {openKey && !openTraceId && mainContentRect ? (
                 <ToolDrawerBody
                     rect={mainContentRect}
-                    width={desiredSize ?? Math.round(mainContentRect.width / 2)}
+                    width={desiredSize ?? Math.round((mainContentRect.width * 2) / 3)}
                     containerRef={containerRef}
                     resizer={isDetailPanelFullWidth(mainContentRect.width) ? null : <Resizer {...resizerProps} />}
                     onClose={close}
                     name={openName}
-                    item={item}
+                    item={toolRowOf(item)}
                     detail={detailLoad}
                     showsFailures={showsFailures}
                     recentFailures={recentFailuresLoad}
