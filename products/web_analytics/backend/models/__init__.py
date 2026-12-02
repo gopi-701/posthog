@@ -9,7 +9,6 @@ from .heatmap_capture_config_version import HeatmapCaptureConfigVersion
 from .heatmap_saved import HeatmapSnapshot, SavedHeatmap
 from .heatmap_screenshot_history import HeatmapCaptureRequest, HeatmapScreenshotHistory
 from .web_analytics_achievement_progress import WebAnalyticsAchievementProgress
-from .web_analytics_digest_audience import WebAnalyticsDigestAudience
 from .web_analytics_filter_preset import WebAnalyticsFilterPreset
 from .web_analytics_interaction import WebAnalyticsInteraction
 from .web_analytics_user_config import WebAnalyticsUserConfig
@@ -29,7 +28,6 @@ __all__ = [
     "HostProxyDaily",
     "SessionIdState",
     "WebAnalyticsAchievementProgress",
-    "WebAnalyticsDigestAudience",
     "WebAnalyticsFilterPreset",
     "WebAnalyticsInteraction",
     "WebAnalyticsUserConfig",

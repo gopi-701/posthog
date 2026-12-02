@@ -1,6 +1,5 @@
 import time
-from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
 from datetime import datetime, timedelta
 from itertools import batched
 
@@ -10,7 +9,6 @@ from django.db.models import Exists, OuterRef, QuerySet
 from django.utils import timezone
 
 import structlog
-import posthoganalytics
 from prometheus_client import Gauge
 from temporalio import activity
 from temporalio.exceptions import ApplicationError
@@ -25,19 +23,17 @@ from posthog.models import Team
 from posthog.models.organization import Organization, OrganizationMembership
 from posthog.models.organization_notification_lock import GovernedSetting, notification_locks_for_users
 from posthog.models.user import User
-from posthog.ph_client import ph_background_capture
 from posthog.sync import database_sync_to_async
 from posthog.tasks.email import NotificationSetting, NotificationSettingType, should_send_notification
 from posthog.temporal.common.digest import OrgBatchPageResult, paginate_index, paginate_keyset
 from posthog.temporal.common.heartbeat import Heartbeater
 from posthog.user_permissions import UserPermissions
-from posthog.utils import get_instance_region
 
-from products.web_analytics.backend import digest_audience, weekly_digest
+from products.web_analytics.backend import weekly_digest
+from products.web_analytics.backend.models import WebAnalyticsVisit
 from products.web_analytics.backend.recap import recap_url_for_team
 from products.web_analytics.backend.temporal.weekly_digest.types import (
     WA_DIGEST_EMAIL_UNAVAILABLE_TYPE,
-    AudienceSource,
     DigestBatchInput,
     DigestBatchResult,
     OrgBatchPageInput,
@@ -50,6 +46,7 @@ logger = structlog.get_logger(__name__)
 
 _DIGEST_SETTING: NotificationSettingType = NotificationSetting.WEB_ANALYTICS_WEEKLY_DIGEST.value
 CAPACITY_RETRY_BUDGET_SECONDS = 600
+AUDIENCE_VISIT_LOOKBACK_DAYS = 90
 
 
 def _get_org_queryset_for_digest(input: WAWeeklyDigestInput) -> tuple[QuerySet[Organization], datetime | None]:
@@ -221,88 +218,31 @@ def _send_digest_email(
     return True
 
 
-def _is_user_targeted_for_digest(user: User, org_id: str) -> bool:
-    flag_key = "web-analytics-weekly-digest"
-    try:
-        return bool(
-            posthoganalytics.feature_enabled(
-                flag_key,
-                distinct_id=str(user.distinct_id),
-                groups={"organization": org_id},
-                only_evaluate_locally=False,
-                send_feature_flag_events=False,
-            )
+def _audience_user_ids(memberships: Iterable[OrganizationMembership], team_ids: Collection[int]) -> set[int]:
+    org_team_keys = {str(team_id) for team_id in team_ids}
+    active_users = [m.user for m in memberships if m.user.is_active]
+    with_selection = {
+        user.id
+        for user in active_users
+        if org_team_keys
+        & ((user.partial_notification_settings or {}).get(weekly_digest.DIGEST_PROJECT_SETTING_KEY) or {}).keys()
+    }
+    visit_cutoff = timezone.now().date() - timedelta(days=AUDIENCE_VISIT_LOOKBACK_DAYS)
+    recent_visitors = set(
+        WebAnalyticsVisit.objects.unscoped()
+        .filter(
+            team_id__in=team_ids,
+            user_id__in=[user.id for user in active_users if user.id not in with_selection],
+            visit_date__gte=visit_cutoff,
         )
-    except Exception as e:
-        logger.warning(
-            "wa digest: flag eval failed, treating user as not enabled",
-            flag_key=flag_key,
-            user_id=str(user.uuid),
-            org_id=org_id,
-            error=str(e),
-        )
-        capture_exception(e, {"user_id": str(user.uuid), "org_id": org_id})
-        return False
-
-
-def _audience_source(input: DigestBatchInput) -> AudienceSource:
-    if input.dry_run and input.audience_source:
-        return AudienceSource(input.audience_source)
-    return AudienceSource(settings.WEB_ANALYTICS_DIGEST_AUDIENCE_SOURCE)
-
-
-def _capture_audience_exposed(member: digest_audience.AudienceMember) -> None:
-    ph_background_capture()(
-        distinct_id=str(member.user.distinct_id),
-        event="web analytics digest audience exposed",
-        properties={
-            "arm": member.row.arm,
-            "source": member.row.source,
-            "region": get_instance_region(),
-            "$update_person_last_seen_at": False,
-            "$set_once": {"web_analytics_digest_arm": member.row.arm},
-        },
+        .values_list("user_id", flat=True)
+        .distinct()
     )
-
-
-def _resolve_targeted_memberships(
-    org: Organization,
-    memberships: list[OrganizationMembership],
-    *,
-    source: AudienceSource,
-    dry_run: bool,
-) -> list[OrganizationMembership]:
-    if source == AudienceSource.FLAG:
-        flagged_user_ids = {m.user_id for m in memberships if _is_user_targeted_for_digest(m.user, str(org.id))}
-        targeted_user_ids = flagged_user_ids - digest_audience.holdout_user_ids(flagged_user_ids)
-    else:
-        members = digest_audience.resolve_org_audience(
-            [m.user for m in memberships],
-            percent=settings.WEB_ANALYTICS_DIGEST_AUDIENCE_ROLLOUT_PERCENT,
-            persist=not dry_run,
-        )
-        for member in members:
-            if member.newly_exposed:
-                _capture_audience_exposed(member)
-        targeted_user_ids = {member.user.id for member in members if member.targeted}
-        logger.info(
-            "WA digest audience for org",
-            org_id=str(org.id),
-            members=len(memberships),
-            targeted=len(targeted_user_ids),
-            **Counter(
-                f"{member.row.source}_{member.row.arm}_{'exposed' if member.exposed else 'unexposed'}"
-                for member in members
-            ),
-        )
-    return [m for m in memberships if m.user_id in targeted_user_ids]
+    return with_selection | recent_visitors
 
 
 def _build_and_send_for_org(
-    org_id: str,
-    dry_run: bool = False,
-    retry_budget: weekly_digest.CapacityRetryBudget | None = None,
-    audience_source: AudienceSource = AudienceSource.FLAG,
+    org_id: str, dry_run: bool = False, retry_budget: weekly_digest.CapacityRetryBudget | None = None
 ) -> OrgDigestCounts:
     close_old_connections()
 
@@ -315,15 +255,16 @@ def _build_and_send_for_org(
         counts.skipped_reason = "org_not_found"
         return counts
 
-    memberships = list(OrganizationMembership.objects.prefetch_related("user").filter(organization_id=org.id))
-    targeted_memberships = _resolve_targeted_memberships(org, memberships, source=audience_source, dry_run=dry_run)
-    if not targeted_memberships:
-        counts.skipped_reason = "no_targeted_memberships"
-        return counts
-
     teams_by_id = {team.id: team for team in Team.objects.filter(organization_id=org.id)}
     if not teams_by_id:
         counts.skipped_reason = "no_teams"
+        return counts
+
+    memberships = list(OrganizationMembership.objects.prefetch_related("user").filter(organization_id=org.id))
+    audience_user_ids = _audience_user_ids(memberships, teams_by_id.keys())
+    targeted_memberships = [m for m in memberships if m.user_id in audience_user_ids]
+    if not targeted_memberships:
+        counts.skipped_reason = "no_targeted_memberships"
         return counts
 
     locks_by_user = notification_locks_for_users([m.user_id for m in targeted_memberships], organization_id=org.id)
@@ -426,13 +367,10 @@ def _run_wa_digest_batch(input: DigestBatchInput) -> DigestBatchResult:
 
     totals = DigestBatchResult(batch_size=len(input.org_ids))
     retry_budget = weekly_digest.CapacityRetryBudget(seconds_left=CAPACITY_RETRY_BUDGET_SECONDS)
-    audience_source = _audience_source(input)
 
     for org_id in input.org_ids:
         try:
-            org_counts = _build_and_send_for_org(
-                org_id, dry_run=input.dry_run, retry_budget=retry_budget, audience_source=audience_source
-            )
+            org_counts = _build_and_send_for_org(org_id, dry_run=input.dry_run, retry_budget=retry_budget)
         except Exception as e:
             logger.exception("WA digest failed for org", org_id=org_id, error=str(e))
             capture_exception(e, {"org_id": org_id})
