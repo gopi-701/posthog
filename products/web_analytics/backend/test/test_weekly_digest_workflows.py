@@ -325,3 +325,41 @@ async def test_wa_weekly_digest_does_not_raise_when_only_skipped() -> None:
 
     assert result["orgs"] == 20
     assert metric_pushes[0][1] is True, "all-skipped is not a failure — success metric should be True"
+
+
+@pytest.mark.asyncio
+async def test_wa_weekly_digest_passes_fast_path_inputs_and_reports_wall_clock() -> None:
+    batch_inputs: list[DigestBatchInput] = []
+    pushed: list[dict] = []
+
+    @activity.defn(name="wa-digest-get-org-batch-page")
+    async def _get_batch_page(input: OrgBatchPageInput) -> OrgBatchPageResult:
+        return _batch_page([["org-a"]])
+
+    @activity.defn(name="wa-digest-run-batch")
+    async def _run_batch(input: DigestBatchInput) -> DigestBatchResult:
+        batch_inputs.append(input)
+        return _empty_batch_result(len(input.org_ids))
+
+    @activity.defn(name="wa-digest-push-metrics")
+    async def _push_metrics(totals_dict: dict, success: bool) -> None:
+        pushed.append(totals_dict)
+
+    task_queue = str(uuid.uuid4())
+    async with await WorkflowEnvironment.start_time_skipping() as env:
+        async with Worker(
+            env.client,
+            task_queue=task_queue,
+            workflows=[WAWeeklyDigestWorkflow],
+            activities=[_get_batch_page, _run_batch, _push_metrics],
+            workflow_runner=temporalio.worker.UnsandboxedWorkflowRunner(),
+        ):
+            result = await env.client.execute_workflow(
+                WAWeeklyDigestWorkflow.run,
+                WAWeeklyDigestInput(use_batch_path=True, parity_sample_rate=0.5, emails_per_hour=1000),
+                id=str(uuid.uuid4()),
+                task_queue=task_queue,
+            )
+
+    assert [(i.use_batch_path, i.parity_sample_rate, i.emails_per_hour) for i in batch_inputs] == [(True, 0.5, 1000)]
+    assert pushed[0]["wall_clock_duration"] == result["wall_clock_seconds"]
