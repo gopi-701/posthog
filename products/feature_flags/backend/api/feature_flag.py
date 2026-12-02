@@ -177,7 +177,7 @@ from products.feature_flags.backend.flag_status import (
     exclude_archived_unless_requested,
     filter_flags_by_active_param,
 )
-from products.feature_flags.backend.models.evaluation_context import normalize_context_name
+from products.feature_flags.backend.models.evaluation_context import normalize_context_names
 from products.feature_flags.backend.models.feature_flag import FeatureFlag, FeatureFlagDashboards
 from products.feature_flags.backend.models.team_feature_flag_policy_config import team_requires_flag_tags
 from products.feature_flags.backend.realtime_targeting import is_realtime_cohort_flag_targeting_enabled
@@ -334,7 +334,7 @@ def _stale_check_comparable(field: str, value: object) -> object:
     if field == "tags":
         return normalize_tag_names([tag for tag in value if isinstance(tag, str)])
     if field == "evaluation_contexts":
-        return {normalize_context_name(name) for name in value if isinstance(name, str)}
+        return normalize_context_names(value)
     if field == "analytics_dashboards":
         return {str(dashboard_id) for dashboard_id in value}
     return value
@@ -1023,7 +1023,7 @@ class EvaluationContextSerializerMixin(serializers.Serializer):
             FeatureFlagEvaluationContext,
         )
 
-        deduped_set = {normalize_context_name(t) for t in evaluation_contexts or []}
+        deduped_set = normalize_context_names(evaluation_contexts or [])
 
         current_context_names = set(
             FeatureFlagEvaluationContext.objects.filter(feature_flag=obj)

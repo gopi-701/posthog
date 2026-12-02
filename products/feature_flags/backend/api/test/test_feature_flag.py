@@ -12932,7 +12932,10 @@ class TestFeatureFlagEvaluationContexts(APIBaseTest):
         )
         self.assertEqual(response.status_code, status.HTTP_200_OK)
 
-        from products.feature_flags.backend.models.evaluation_context import FeatureFlagEvaluationContext
+        from products.feature_flags.backend.models.evaluation_context import (
+            EvaluationContext,
+            FeatureFlagEvaluationContext,
+        )
 
         eval_contexts = FeatureFlagEvaluationContext.objects.filter(feature_flag=flag)
         self.assertEqual(eval_contexts.count(), 1)
@@ -12944,7 +12947,7 @@ class TestFeatureFlagEvaluationContexts(APIBaseTest):
             f"/api/projects/{self.team.id}/feature_flags/{flag.id}/",
             {
                 "tags": ["app", "marketing", "docs"],
-                "evaluation_contexts": ["marketing", "docs"],
+                "evaluation_contexts": ["marketing", "   ", "docs"],
             },
             format="json",
         )
@@ -12954,6 +12957,7 @@ class TestFeatureFlagEvaluationContexts(APIBaseTest):
         self.assertEqual(eval_contexts.count(), 2)
         eval_context_names = sorted([ctx.evaluation_context.name for ctx in list(eval_contexts)])
         self.assertEqual(eval_context_names, ["docs", "marketing"])
+        self.assertFalse(EvaluationContext.objects.filter(team=self.team, name="").exists())
 
     @pytest.mark.ee
     def test_remove_all_evaluation_contexts(self):
