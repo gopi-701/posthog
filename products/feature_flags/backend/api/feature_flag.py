@@ -1040,7 +1040,10 @@ class EvaluationContextSerializerMixin(serializers.Serializer):
             ).delete()
 
         if to_add:
-            for name in to_add:
+            # Updates write the contexts inside the flag's transaction. A context name is unique per team. Two saves
+            # of different flags that add the same new names wait on each other's inserts. Sorting gives every save
+            # the same insert order. Those waits then cannot form a deadlock.
+            for name in sorted(to_add):
                 ctx, _ = EvaluationContext.objects.get_or_create(name=name, team_id=obj.team_id)
                 FeatureFlagEvaluationContext.objects.create(feature_flag=obj, evaluation_context=ctx)
 
