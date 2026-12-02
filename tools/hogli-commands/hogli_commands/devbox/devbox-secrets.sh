@@ -106,7 +106,7 @@ store() {
   ) 9>"$LOCK_FILE"
   trap - EXIT
   schedule_cleanup "$expires"
-  note_for_agents
+  [ -z "${CODER_WORKSPACE_NAME:-}" ] || note_for_agents
   echo "Stored $count secret(s) in memory."
 }
 
