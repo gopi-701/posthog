@@ -174,7 +174,9 @@ Django must be up at that moment.
 > With the flag off or without a Slack MCP, no work focus DM is sent at all.
 > The agent runs in a task sandbox, so it needs the Temporal worker and the tasks stack. To run it without
 > waiting for the next workday, set `next_run_at` on your row in `slack_app_slackdailyfocus` to a past time. The
-> `slack-app-daily-focus-sweep` schedule picks it up within 15 minutes. The
+> `slack-app-daily-focus-sweep` schedule picks it up within 15 minutes. With the
+> `slack-app-daily-focus-posthog-context` flag on as well, the agent also reads your PostHog activity summary and the
+> feature flags you own, and can offer to check a partial rollout or clean up a flag rolled out to everyone. The
 > Sign in with Slack (OpenID Connect) flow needs `user` scopes `openid` + `email` + `profile` and
 > the second redirect URL (`/complete/slack-link/`). With the `slack-app-link-search-scopes` flag on, the
 > link asks for the `search:read.*` and `users:read*` user scopes at `oauth.v2.authorize` instead, so the
