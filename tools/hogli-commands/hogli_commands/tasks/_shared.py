@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 import os
+import json
 import shutil
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 import click
 
@@ -33,6 +34,7 @@ DEVBOX_FORWARD_PORTS = (DEVBOX_API_PORT, DEVBOX_MCP_PORT)
 PROBE_TIMEOUT_SECONDS = 10
 PROBE_AUTHORIZATION = "Bearer hogli-tasks-funnel-probe"
 MODAL_KEYS = ("MODAL_TOKEN_ID", "MODAL_TOKEN_SECRET")
+LENT_MARKER = "DEVBOX_SECRETS_LENT"
 LOCAL_HOSTS = ("localhost", "127.0.0.1", "host.docker.internal")
 LEGACY_KEYS = ("SANDBOX_LLM_GATEWAY_URL", "SANDBOX_AI_GATEWAY_WORKER_URL")
 RESTART_COMMAND = "hogli stop && hogli up -d"
@@ -104,6 +106,12 @@ def disable_reason(key: str, value: str) -> str | None:
     if any(host in value for host in LOCAL_HOSTS):
         return "local gateway"
     return None
+
+
+def lent_secrets(environ: Mapping[str, str]) -> dict[str, str]:
+    if environ.get(LENT_MARKER) != "1":
+        return {}
+    return {key: environ[key] for key in (*MODAL_KEYS, TOKEN_KEY) if environ.get(key)}
 
 
 def product_entries(value: str | None) -> list[str]:
@@ -286,3 +294,15 @@ def probe(
     except requests.RequestException:
         status = None
     return Probe(check=check, status=status)
+
+
+def last_json_object(output: str) -> dict[str, Any] | None:
+    lines = output.splitlines()
+    starts = [index for index, line in enumerate(lines) if line.startswith("{")]
+    if not starts:
+        return None
+    try:
+        report = json.loads("\n".join(lines[starts[-1] :]))
+    except ValueError:
+        return None
+    return report if isinstance(report, dict) else None

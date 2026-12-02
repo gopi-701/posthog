@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import sys
 import json
+import tomllib
 import contextlib
 import subprocess
 from collections.abc import Callable, Mapping
@@ -17,7 +18,7 @@ import click
 from hogli.manifest import REPO_ROOT, get_manifest
 
 from hogli_commands import env_file
-from hogli_commands.devbox import coder
+from hogli_commands.devbox import coder, secrets_lend
 from hogli_commands.tasks import _shared
 from hogli_commands.tasks._shared import (
     ENV,
@@ -64,17 +65,16 @@ HTTP_TIMEOUT_SECONDS = (2.0, 3.0)
 TOKEN_CHECK_TIMEOUT_SECONDS = 3.0
 TAILSCALE_TIMEOUT_SECONDS = 3.0
 MODAL_TIMEOUT_SECONDS = 8.0
-SSH_TIMEOUT_SECONDS = 15.0
-SSH_CONNECT_TIMEOUT_SECONDS = 10
+REMOTE_TIMEOUT_SECONDS = 90
 PS_TIMEOUT_SECONDS = 3.0
 DB_CONNECT_TIMEOUT_SECONDS = 3
 BUDGET_WARN_USD = 2.0
 WORKER_MARKERS = ("start_temporal_worker", "development-task-queue")
 ORG_LIMIT = 50
 DATABASE_URL_DEFAULT = "postgres://posthog:posthog@127.0.0.1:5432/posthog"
-BOX_FILE_MARKER = "### hogli-tasks-doctor "
 MODAL_REJECTED_EXIT_CODE = 3
 MODAL_MISSING_EXIT_CODE = 4
+MODAL_TOML_PATH = Path.home() / ".modal.toml"
 
 MODAL_VERIFY_SCRIPT = f"""
 import os, sys
@@ -147,12 +147,14 @@ class Env:
         return cls(files=_shared.parsed_env(texts), raw=raw, shell=shell, secret_marker=secret_marker)
 
     def get(self, key: str) -> str | None:
-        return _shared.effective(self.files, key)
+        return _shared.effective(self.files, key) or _shared.lent_secrets(self.shell).get(key)
 
     def source(self, key: str) -> str | None:
         value = self.get(key)
         if value is None:
             return None
+        if _shared.effective(self.files, key) is None:
+            return "lent"
         return ENV if self.files[ENV].get(key, [""])[-1] == value else ENV_LOCAL
 
     def is_reference(self, key: str) -> bool:
@@ -175,12 +177,13 @@ class Env:
     "devbox_name",
     help="Check this devbox from the laptop.",
 )
-def tasks_doctor(as_json: bool, devbox_name: str | None) -> None:
+@click.option("--funnel-host", hidden=True)
+def tasks_doctor(as_json: bool, devbox_name: str | None, funnel_host: str | None) -> None:
     secrets = get_manifest().secrets_config
     secret_marker = secrets["marker"] if secrets is not None else None
     if devbox_name is not None:
         devbox_name = _resolve_devbox(devbox_name)
-    results = run_checks(Path(REPO_ROOT), os.environ, devbox_name, secret_marker)
+    results = run_checks(Path(REPO_ROOT), os.environ, devbox_name, secret_marker, funnel_host)
     if as_json:
         _shared.echo(json.dumps(report(results), indent=2, ensure_ascii=False))
     else:
@@ -206,10 +209,14 @@ def report(results: list[Result]) -> dict[str, object]:
 
 
 def run_checks(
-    root: Path, environ: Mapping[str, str], devbox_name: str | None, secret_marker: str | None
+    root: Path,
+    environ: Mapping[str, str],
+    devbox_name: str | None,
+    secret_marker: str | None,
+    funnel_host: str | None = None,
 ) -> list[Result]:
     if devbox_name is not None:
-        return _devbox_checks(devbox_name, secret_marker)
+        return _devbox_checks(devbox_name)
     texts = _shared.read_env(root)
     env = Env.from_texts(texts, environ, secret_marker)
     on_box = environ.get("CODER_WORKSPACE_NAME")
@@ -220,32 +227,45 @@ def run_checks(
             ("funnel_public", lambda: check_funnel_public(env, _tailscale_dns(), funnel_fix)),
             ("shell", lambda: check_shell(env)),
             ("worker", lambda: check_worker(env)),
-            ("devbox", lambda: check_on_box(env, on_box)),
+            ("devbox", lambda: check_on_box(env, on_box, funnel_host)),
             ("org_plan", lambda: check_org_plan(env)),
         ]
     )
 
 
-def _devbox_checks(devbox_name: str, secret_marker: str | None) -> list[Result]:
-    with ThreadPoolExecutor(max_workers=3) as pool:
-        texts = pool.submit(_box_texts, devbox_name)
+def _devbox_checks(devbox_name: str) -> list[Result]:
+    laptop_dns = _tailscale_dns()
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        remote = pool.submit(_box_results, devbox_name, laptop_dns)
         forward = pool.submit(_port_forward, devbox_name)
-        dns = pool.submit(_tailscale_dns)
-        box_texts, forward_result, laptop_dns = texts.result(), forward.result(), dns.result()
-    if box_texts is None:
-        reason = f"no ssh to {devbox_name}"
-        return [Result("devbox", "fail", reason, DEVBOX_SSH_FIX)]
-    env = Env.from_texts(box_texts, {}, secret_marker)
+        box_results, forward_result = remote.result(), forward.result()
+    if box_results is None:
+        return [Result("devbox", "fail", f"no ssh to {devbox_name}", DEVBOX_SSH_FIX), forward_result]
+    urls = _shared.funnel_urls(laptop_dns) if laptop_dns else {}
+    laptop = Env.from_texts({ENV: "".join(f"{key}={value}\n" for key, value in urls.items())}, {}, None)
     funnel_fix = f"{FUNNEL_FIX} --devbox {devbox_name}"
-    skipped = [
-        Result(name, "skip", f"run hogli tasks:doctor on {devbox_name}") for name in ("shell", "worker", "org_plan")
-    ]
-    checks: list[NamedCheck] = [
-        *_env_checks(env, funnel_fix),
-        ("funnel_public", lambda: check_funnel_public(env, laptop_dns, funnel_fix)),
-        ("devbox", lambda: check_devbox(env, devbox_name, forward_result, laptop_dns)),
-    ]
-    return _run_parallel(checks) + skipped
+    public = _guarded("funnel_public", lambda: check_funnel_public(laptop, laptop_dns, funnel_fix))
+    return [*(result for result in box_results if result.name != "funnel_public"), public, forward_result]
+
+
+def _box_results(devbox_name: str, laptop_dns: str | None) -> list[Result] | None:
+    args = ["tasks:doctor", "--json", *(["--funnel-host", laptop_dns] if laptop_dns else [])]
+    try:
+        with contextlib.redirect_stdout(sys.stderr):
+            secrets_lend.install_box_script(devbox_name)
+        completed = coder.run_in_workspace(
+            devbox_name,
+            coder.remote_hogli(args, runner=secrets_lend.OPTIONAL_LENT_RUNNER),
+            timeout=REMOTE_TIMEOUT_SECONDS,
+            env={**os.environ, "CODER_SSH_WAIT": "no"},
+        )
+    except (OSError, SystemExit, subprocess.TimeoutExpired):
+        return None
+    report = _shared.last_json_object(completed.stdout)
+    checks = report.get("checks") if report is not None else None
+    if not isinstance(checks, list):
+        return None
+    return [Result(**check) for check in checks]
 
 
 def _env_checks(env: Env, funnel_fix: str) -> list[NamedCheck]:
@@ -311,19 +331,36 @@ def check_shell(env: Env) -> Result:
 
 def check_modal(env: Env) -> Result:
     token_id, secret = (env.get(key) for key in MODAL_KEYS)
+    source = ""
     if not token_id or not secret:
-        return Result("modal", "fail", "unset", MODAL_FIX)
-    if any(env.is_reference(key) for key in MODAL_KEYS):
+        toml_token = modal_toml_token(MODAL_TOML_PATH)
+        if toml_token is None:
+            return Result("modal", "fail", "unset", MODAL_FIX)
+        (token_id, secret), source = toml_token, f", {MODAL_TOML_PATH.name}"
+    elif any(env.is_reference(key) for key in MODAL_KEYS):
         return Result("modal", "skip", "1Password ref")
     verdict = modal_verify(token_id, secret)
     masked = _shared.mask_secret(token_id)
     if verdict == "accepted":
-        return Result("modal", "pass", f"accepted ({masked})")
+        return Result("modal", "pass", f"accepted ({masked}{source})")
     if verdict == "rejected":
         return Result("modal", "fail", f"rejected ({masked})", MODAL_FIX)
     if verdict == "missing":
         return Result("modal", "warn", "modal package missing, unchecked")
     return Result("modal", "warn", "Modal unreachable, unchecked")
+
+
+def modal_toml_token(path: Path) -> tuple[str, str] | None:
+    try:
+        profiles = tomllib.loads(path.read_text())
+    except (OSError, tomllib.TOMLDecodeError):
+        return None
+    candidates = [profile for profile in profiles.values() if isinstance(profile, dict)]
+    active = [profile for profile in candidates if profile.get("active")]
+    chosen = active[0] if active else candidates[0] if len(candidates) == 1 else None
+    if chosen is None or not chosen.get("token_id") or not chosen.get("token_secret"):
+        return None
+    return str(chosen["token_id"]), str(chosen["token_secret"])
 
 
 def modal_verify(token_id: str, secret: str) -> ModalVerdict:
@@ -460,66 +497,31 @@ def worker_environ(pid: int) -> dict[str, str] | None:
     return {key: value for key, _, value in entries}
 
 
-def check_on_box(env: Env, on_box: str | None) -> Result:
+def check_on_box(env: Env, on_box: str | None, funnel_host: str | None) -> Result:
     if not on_box:
         return Result("devbox", "skip", "not on a devbox")
+    if funnel_host is not None:
+        wrong = [key for key, value in _shared.funnel_urls(funnel_host).items() if env.get(key) != value]
+        if wrong:
+            return Result(
+                "devbox",
+                "fail",
+                f"{', '.join(wrong)} not at {funnel_host}",
+                f"on the laptop: {FUNNEL_FIX} --devbox {on_box}",
+            )
+        return Result("devbox", "pass", f"{on_box}: URLs at {funnel_host}")
     host = urlsplit(env.get("SANDBOX_API_URL") or "").hostname
     if host is None:
         return Result("devbox", "skip", f"{on_box}: SANDBOX_API_URL unset")
     return Result("devbox", "pass", f"{on_box}: Funnel on {host}")
 
 
-def check_devbox(env: Env, devbox_name: str, forward: Result, laptop_dns: str | None) -> Result:
-    if forward.status != "pass":
-        return forward
-    if laptop_dns is None:
-        return Result("devbox", "warn", "Tailscale not connected", FUNNEL_FIX)
-    wrong = [key for key, value in _shared.funnel_urls(laptop_dns).items() if env.get(key) != value]
-    if wrong:
-        reason = f"{', '.join(wrong)} not at {laptop_dns}"
-        return Result("devbox", "fail", reason, f"{FUNNEL_FIX} --devbox {devbox_name}")
-    return Result("devbox", "pass", f"forward up, URLs at {laptop_dns}")
-
-
 def _port_forward(devbox_name: str) -> Result:
     closed = [str(port) for port in _shared.DEVBOX_FORWARD_PORTS if not _shared.port_open(port)]
     if not closed:
-        return Result("devbox", "pass", "forward up")
-    reason = f"forward down ({', '.join(closed)})"
-    return Result("devbox", "fail", reason, f"{FUNNEL_FIX} --devbox {devbox_name}")
-
-
-def _box_texts(devbox_name: str) -> dict[str, str] | None:
-    script = (
-        f"cd {coder.REMOTE_REPO_PATH} || exit 1; "
-        f"for f in {ENV} {ENV_LOCAL}; do echo '{BOX_FILE_MARKER}'$f; cat $f 2>/dev/null; echo; done"
-    )
-    completed = _run(
-        [
-            "ssh",
-            "-o",
-            "BatchMode=yes",
-            "-o",
-            f"ConnectTimeout={SSH_CONNECT_TIMEOUT_SECONDS}",
-            coder._ssh_host_alias(devbox_name),
-            script,
-        ],
-        timeout_seconds=SSH_TIMEOUT_SECONDS,
-    )
-    if completed is None or completed.returncode != 0:
-        return None
-    return parse_box_texts(completed.stdout)
-
-
-def parse_box_texts(output: str) -> dict[str, str]:
-    texts: dict[str, list[str]] = {ENV: [], ENV_LOCAL: []}
-    current: list[str] | None = None
-    for line in output.splitlines():
-        if line.startswith(BOX_FILE_MARKER):
-            current = texts.get(line[len(BOX_FILE_MARKER) :])
-        elif current is not None:
-            current.append(line)
-    return {name: "\n".join(lines) for name, lines in texts.items()}
+        return Result("forward", "pass", f"port forward to {devbox_name} up")
+    reason = f"port forward down ({', '.join(closed)})"
+    return Result("forward", "fail", reason, f"{FUNNEL_FIX} --devbox {devbox_name}")
 
 
 def check_funnel_public(env: Env, local_dns: str | None, fix: str) -> Result:

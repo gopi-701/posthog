@@ -34,6 +34,7 @@ from hogli_commands.tasks._shared import (
     echo,
     effective,
     funnel_urls,
+    lent_secrets,
     mask_secret,
     mint_token,
     parsed_env,
@@ -51,7 +52,6 @@ from hogli_commands.tasks._shared import (
 ENV_EXAMPLE = ".env.example"
 
 SECRET_KEYS = frozenset({*MODAL_KEYS, TOKEN_KEY})
-LENT_MARKER = "DEVBOX_SECRETS_LENT"
 LENT_REASON = "lent, keep off disk"
 MODAL_REASON = "shared dev token"
 ALL_PRODUCTS_REASON = "all products (DEBUG)"
@@ -259,7 +259,7 @@ def build_plan(
     parsed = parsed_env(texts)
     current = {key: effective(parsed, key) for key in (*MODAL_KEYS, TOKEN_KEY, "SANDBOX_AI_GATEWAY_PRODUCTS")}
     remaining: dict[str, str] = {}
-    lent = _lent(environ)
+    lent = lent_secrets(environ)
 
     desired: dict[str, Desired] = {"SANDBOX_PROVIDER": Desired(PROVIDER, "like production")}
     if not all(key in lent for key in MODAL_KEYS):
@@ -292,12 +292,6 @@ def build_plan(
     remaining.update(_shell_overrides(parsed, environ, desired))
     verified_token = token.value if token is not None and "token" not in remaining else None
     return Plan(rows=tuple(rows), remaining=remaining, funnel_dns=funnel_dns, verified_token=verified_token, lent=lent)
-
-
-def _lent(environ: Mapping[str, str]) -> dict[str, str]:
-    if environ.get(LENT_MARKER) != "1":
-        return {}
-    return {key: environ[key] for key in SECRET_KEYS if environ.get(key)}
 
 
 def _row(parsed: Mapping[str, Mapping[str, list[str]]], key: str, want: Desired, defaults: list[str]) -> Row:

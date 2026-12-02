@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -55,13 +56,16 @@ class Stack:
     orgs: list[tuple[str, bool]] | None = None
     open_ports: set[int] = field(default_factory=lambda: {28011, 28787})
     box: dict[str, str] | None = None
-    boxes: list[str] = field(default_factory=list)
+    boxes: list[tuple[str, str | None]] = field(default_factory=list)
+    modal_toml: str | None = None
     dsns: list[str] = field(default_factory=list)
     platform: str = "linux"
     tailscale_dns: str | None = _DNS
     funnel_allowed: set[str] | None = field(default_factory=lambda: {f"{_DNS}:443", f"{_DNS}:10000"})
 
     def run(self, *args: str) -> Result:
+        if self.modal_toml is not None:
+            (self.root / "modal.toml").write_text(self.modal_toml)
         (self.root / ".env").write_text(_text(self.env))
         (self.root / ".env.local").write_text("".join(f"{line}\n" for line in self.local_lines) + _text(self.env_local))
         self.monkeypatch.setattr(doctor.sys, "platform", self.platform)
@@ -91,9 +95,15 @@ def stack(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Stack:
         stack.dsns.append(dsn)
         return stack.orgs
 
-    def box_texts(name: str) -> dict[str, str] | None:
-        stack.boxes.append(name)
-        return stack.box
+    def box_results(name: str, laptop_dns: str | None) -> list[doctor.Result] | None:
+        stack.boxes.append((name, laptop_dns))
+        if stack.box is None:
+            return None
+        box_root = tmp_path / "box"
+        box_root.mkdir(exist_ok=True)
+        for file, text in stack.box.items():
+            (box_root / file).write_text(text)
+        return doctor.run_checks(box_root, {"CODER_WORKSPACE_NAME": name}, None, None, laptop_dns)
 
     monkeypatch.setattr(doctor, "REPO_ROOT", tmp_path)
     monkeypatch.setattr(_shared.gateway, "token_status", token_status)
@@ -107,7 +117,8 @@ def stack(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Stack:
     monkeypatch.setattr(doctor, "worker_environ", lambda pid: stack.worker_environ)
     monkeypatch.setattr(doctor, "org_plans", org_plans)
     monkeypatch.setattr(_shared, "port_open", lambda port: port in stack.open_ports)
-    monkeypatch.setattr(doctor, "_box_texts", box_texts)
+    monkeypatch.setattr(doctor, "_box_results", box_results)
+    monkeypatch.setattr(doctor, "MODAL_TOML_PATH", tmp_path / "modal.toml")
     monkeypatch.setattr(_shared, "resolve_devbox", lambda target: "box" if target == "label" else target)
     monkeypatch.setattr(doctor, "_tailscale_dns", lambda: stack.tailscale_dns)
     monkeypatch.setattr(doctor, "funnel_allowed", lambda: stack.funnel_allowed)
@@ -198,6 +209,16 @@ _REFERENCE = "op://General/Modal Development Token/MODAL_TOKEN_SECRET"
         ("modal", _set(), "pass", None),
         ("modal", _attr("modal", "rejected"), "fail", doctor.MODAL_FIX),
         ("modal", _attr("modal", "unreachable"), "warn", None),
+        (
+            "modal",
+            _all(
+                _drop("MODAL_TOKEN_ID"),
+                _drop("MODAL_TOKEN_SECRET"),
+                _attr("modal_toml", '[default]\ntoken_id = "ak-toml1"\ntoken_secret = "as-toml2"\nactive = true\n'),
+            ),
+            "pass",
+            None,
+        ),
         ("modal", _drop("MODAL_TOKEN_SECRET"), "fail", doctor.MODAL_FIX),
         ("modal", _set(MODAL_TOKEN_SECRET=_REFERENCE), "skip", None),
         ("gateway_url", _set(), "pass", None),
@@ -208,6 +229,15 @@ _REFERENCE = "op://General/Modal Development Token/MODAL_TOKEN_SECRET"
         ("gateway_products", _set(SANDBOX_AI_GATEWAY_PRODUCTS="slack_app"), "fail", doctor.PRODUCTS_FIX),
         ("gateway_products", _drop("SANDBOX_AI_GATEWAY_PRODUCTS"), "fail", "hogli tasks:setup"),
         ("dev_token", _set(), "pass", None),
+        (
+            "dev_token",
+            _all(
+                _drop("SANDBOX_AI_GATEWAY_DEV_TOKEN"),
+                lambda s: s.shell.update(DEVBOX_SECRETS_LENT="1", SANDBOX_AI_GATEWAY_DEV_TOKEN=_TOKEN),
+            ),
+            "pass",
+            None,
+        ),
         ("dev_token", _drop("SANDBOX_AI_GATEWAY_DEV_TOKEN"), "fail", "hogli tasks:setup"),
         ("dev_token", _set(SANDBOX_AI_GATEWAY_DEV_TOKEN="sk-ant-other"), "fail", "hogli tasks:setup --refresh-token"),
         ("dev_token", _token(status="expired"), "fail", "hogli tasks:setup --refresh-token"),
@@ -285,38 +315,48 @@ def test_check(stack: Stack, name: str, mutate: Callable[[Stack], None], status:
 
 
 @pytest.mark.parametrize(
-    "box,ports,status,fix",
+    "box,ports,devbox,forward",
     [
-        ({".env": "", ".env.local": _text(_CONFIGURED)}, {28011, 28787}, "pass", None),
+        ({".env": "", ".env.local": _text(_CONFIGURED)}, {28011, 28787}, ("pass", None), ("pass", None)),
         (
-            {".env": "SANDBOX_API_URL=https://box.tail1234.ts.net\n", ".env.local": ""},
+            {".env": "SANDBOX_API_URL=https://box.tail1234.ts.net\n", ".env.local": _text(_CONFIGURED)},
             {28011, 28787},
-            "fail",
-            "hogli tasks:funnel up --devbox box",
+            ("fail", "on the laptop: hogli tasks:funnel up --devbox box"),
+            ("pass", None),
         ),
-        ({".env": "", ".env.local": ""}, {28011}, "fail", "hogli tasks:funnel up --devbox box"),
-        (None, {28011, 28787}, "fail", "hogli devbox:setup"),
+        (
+            {".env": "", ".env.local": ""},
+            {28011},
+            ("fail", "on the laptop: hogli tasks:funnel up --devbox box"),
+            ("fail", "hogli tasks:funnel up --devbox box"),
+        ),
+        (None, {28011, 28787}, ("fail", "hogli devbox:setup"), ("pass", None)),
     ],
 )
 def test_devbox_from_laptop(
-    stack: Stack, box: dict[str, str] | None, ports: set[int], status: str, fix: str | None
+    stack: Stack,
+    box: dict[str, str] | None,
+    ports: set[int],
+    devbox: tuple[str, str | None],
+    forward: tuple[str, str | None],
 ) -> None:
     stack.env_local = {}
     stack.box = box
     stack.open_ports = ports
-    check = stack.check("devbox", "--devbox", "label")
-    assert (check["status"], check["fix"], stack.boxes) == (status, fix, ["box"])
+    checks = {check["name"]: check for check in json.loads(stack.run("--json", "--devbox", "label").stdout)["checks"]}
+    assert (checks["devbox"]["status"], checks["devbox"]["fix"]) == devbox
+    assert (checks["forward"]["status"], checks["forward"]["fix"]) == forward
+    assert stack.boxes == [("box", _DNS)]
 
 
-def test_devbox_from_laptop_reads_the_box_env_and_skips_local_processes(stack: Stack) -> None:
+def test_devbox_from_laptop_reports_the_box_checks_not_the_laptop_env(stack: Stack) -> None:
     stack.env_local = {"SANDBOX_PROVIDER": "docker"}
     stack.box = {".env": "", ".env.local": _text(_CONFIGURED)}
     checks = {
         check["name"]: check["status"] for check in json.loads(stack.run("--json", "--devbox", "box").stdout)["checks"]
     }
     assert checks["provider"] == "pass"
-    assert (checks["worker"], checks["org_plan"], checks["shell"]) == ("skip", "skip", "skip")
-    assert stack.dsns == []
+    assert checks["funnel_public"] == "pass"
 
 
 @pytest.mark.parametrize("error", [FileNotFoundError("coder"), SystemExit(1)])
@@ -330,7 +370,7 @@ def test_devbox_name_is_kept_when_coder_cannot_resolve_it(
     monkeypatch.setattr(_shared, "resolve_devbox", unresolvable)
     stack.box = None
     stack.check("devbox", "--devbox", "box")
-    assert stack.boxes == ["box"]
+    assert stack.boxes == [("box", _DNS)]
 
 
 def test_provider_names_the_file_whose_value_wins(stack: Stack) -> None:
@@ -402,20 +442,6 @@ def test_exit_code(stack: Stack, mutate: Callable[[Stack], None], exit_code: int
 
 
 @pytest.mark.parametrize(
-    "output,expected",
-    [
-        (
-            "### hogli-tasks-doctor .env\nSANDBOX_PROVIDER=docker\n\n### hogli-tasks-doctor .env.local\nA=1\n",
-            {".env": "SANDBOX_PROVIDER=docker\n", ".env.local": "A=1"},
-        ),
-        ("### hogli-tasks-doctor .env\n\n### hogli-tasks-doctor .env.local\n", {".env": "", ".env.local": ""}),
-    ],
-)
-def test_parse_box_texts(output: str, expected: dict[str, str]) -> None:
-    assert doctor.parse_box_texts(output) == expected
-
-
-@pytest.mark.parametrize(
     "ps_output,expected",
     [
         ("  101 /venv/bin/python manage.py start_temporal_worker --task-queue development-task-queue\n", [101]),
@@ -474,3 +500,18 @@ def test_modal_verify_passes_credentials_through_env(
     assert command[1:3] == ["-P", "-c"]
     assert _MODAL_SECRET not in " ".join(command)
     assert (env["MODAL_TOKEN_ID"], env["MODAL_TOKEN_SECRET"]) == (_MODAL_ID, _MODAL_SECRET)
+
+
+def test_box_results_run_the_doctor_on_the_box_with_any_lent_secrets(monkeypatch: pytest.MonkeyPatch) -> None:
+    commands: list[list[str]] = []
+    report = {"ok": False, "checks": [{"name": "provider", "status": "fail", "reason": "unset", "fix": "x"}]}
+
+    def run_in_workspace(name: str, command: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+        commands.append(command)
+        return subprocess.CompletedProcess(command, 1, f"flox ready\n{json.dumps(report, indent=2)}\n", "")
+
+    monkeypatch.setattr(doctor.secrets_lend, "install_box_script", lambda _name: None)
+    monkeypatch.setattr(doctor.coder, "run_in_workspace", run_in_workspace)
+
+    assert doctor._box_results("box", _DNS) == [doctor.Result("provider", "fail", "unset", "x")]
+    assert f"devbox-secrets run --optional -- ./bin/hogli tasks:doctor --json --funnel-host {_DNS}" in commands[0][-1]
