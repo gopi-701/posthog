@@ -325,14 +325,16 @@ _NO_STORED_VALUE = object()
 def _stale_check_comparable(field: str, value: object) -> object:
     """The form in which the stale-write check compares a submitted, original, or stored value of ``field``.
 
-    Tags and dashboard links are sets, so a reordered list is not a change. Tag names are compared the way
-    they are stored, so a change of case alone is not a change either. ``original_flag`` is client JSON, so
-    a value of another type is returned unchanged and compares unequal.
+    Tags, evaluation contexts and dashboard links are sets, so a reordered list is not a change. Tag and
+    context names are compared the way they are stored, so a change of case alone is not a change either.
+    ``original_flag`` is client JSON, so a value of another type is returned unchanged and compares unequal.
     """
     if not isinstance(value, list):
         return value
     if field == "tags":
         return normalize_tag_names([tag for tag in value if isinstance(tag, str)])
+    if field == "evaluation_contexts":
+        return {normalize_context_name(name) for name in value if isinstance(name, str)}
     if field == "analytics_dashboards":
         return {str(dashboard_id) for dashboard_id in value}
     return value
@@ -347,12 +349,14 @@ def _unchanged_from_original(field: str, value: object, original_flag: dict) -> 
 def _stored_value_for_stale_check(instance: FeatureFlag, field: str) -> object:
     """The stored value of ``field`` as the serializer reads it, or ``_NO_STORED_VALUE``.
 
-    Tags and dashboard links live in other tables, so they come back as lists. Any other field must be a
-    column of the flag row, because only a column holds a value to compare. A write-only serializer field
-    has no stored value.
+    Tags, evaluation contexts and dashboard links live in other tables, so they come back as lists. Any other
+    field must be a column of the flag row, because only a column holds a value to compare. A write-only
+    serializer field has no stored value.
     """
     if field == "tags":
         return list(current_tag_names(instance))
+    if field == "evaluation_contexts":
+        return list(instance.flag_evaluation_contexts.values_list("evaluation_context__name", flat=True))
     if field == "analytics_dashboards":
         return list(instance.analytics_dashboards.values_list("id", flat=True))
     if field not in {model_field.name for model_field in FeatureFlag._meta.concrete_fields}:
@@ -2948,8 +2952,6 @@ class FeatureFlagSerializer(
         )
         rollback_input.is_valid(raise_exception=True)
         rollback_change: ExposureChange | None = None
-        # Prevent DRF from attempting to set reverse FK relation directly
-        validated_data.pop("evaluation_contexts", None)
 
         if "deleted" in validated_data and validated_data["deleted"] is True:
             # Check for linked early access features
@@ -3065,6 +3067,9 @@ class FeatureFlagSerializer(
                         )
                     validated_data = self._discard_unchanged_stale_fields(validated_data, original_flag)
 
+                # Evaluation contexts are a reverse relation, so the model update below cannot set them.
+                evaluation_contexts = validated_data.pop("evaluation_contexts", None)
+
                 if not self._v2_write:
                     rollback = rollback_input.validated_data
                     rollback_change = self._classify_for_rollback_reason(locked_instance, validated_data, rollback)
@@ -3119,12 +3124,10 @@ class FeatureFlagSerializer(
         # to avoid deadlocks. Not to mention, before making the concurrency changes, these
         # updates were already occurring outside of a transaction.
 
-        # Handle evaluation contexts (uses initial_data like TaggedItemSerializerMixin does)
-        # Only update if explicitly provided in request, otherwise preserve existing contexts
-        # Accept both field names; prefer evaluation_contexts if provided
-        if "evaluation_contexts" in self.initial_data:
-            evaluation_data = self.initial_data.get("evaluation_contexts")
-            self._attempt_set_evaluation_contexts(evaluation_data, instance)
+        # The stale-write check removes unchanged contexts from validated_data. A stale save therefore never
+        # writes back contexts that another writer changed.
+        if evaluation_contexts is not None:
+            self._attempt_set_evaluation_contexts(evaluation_contexts, instance)
 
         analytics_dashboards = validated_data.pop("analytics_dashboards", None)
 

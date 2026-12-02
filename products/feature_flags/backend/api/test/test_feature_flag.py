@@ -2327,6 +2327,91 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
 
     @parameterized.expand(
         [
+            (
+                "server_changed_contexts_user_renamed",
+                {"evaluation_contexts": ["production", "staging"]},
+                {"name": "User name", "evaluation_contexts": ["production"]},
+                200,
+                "User name",
+                {"production", "staging"},
+            ),
+            (
+                "both_changed_contexts_differently",
+                {"evaluation_contexts": ["production", "staging"]},
+                {"evaluation_contexts": ["production", "docs"]},
+                409,
+                "original name",
+                {"production", "staging"},
+            ),
+            (
+                "both_changed_contexts_alike",
+                {"evaluation_contexts": ["production", "staging"]},
+                {"evaluation_contexts": ["Staging", "production"]},
+                200,
+                "original name",
+                {"production", "staging"},
+            ),
+            (
+                "server_renamed_user_changed_contexts",
+                {"name": "Updated name"},
+                {"evaluation_contexts": ["production", "docs"]},
+                200,
+                "Updated name",
+                {"production", "docs"},
+            ),
+        ]
+    )
+    @patch("posthoganalytics.feature_enabled", side_effect=lambda key, *args, **kwargs: key == "flag-evaluation-tags")
+    @patch("products.feature_flags.backend.api.feature_flag.report_user_action")
+    def test_stale_update_compares_evaluation_contexts_with_the_stored_contexts(
+        self,
+        _name,
+        server_change,
+        user_change,
+        expected_status,
+        expected_name,
+        expected_contexts,
+        mock_report_user_action,
+        _mock_feature_enabled,
+    ):
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/feature_flags/",
+            {"name": "original name", "key": "stale-contexts", "evaluation_contexts": ["production"]},
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        flag_id = response.json()["id"]
+
+        response = self.client.patch(
+            f"/api/projects/{self.team.id}/feature_flags/{flag_id}",
+            {**server_change, "version": 1},
+            format="json",
+        )
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+
+        response = self.client.patch(
+            f"/api/projects/{self.team.id}/feature_flags/{flag_id}",
+            {
+                **user_change,
+                "version": 1,
+                "original_flag": {
+                    "name": "original name",
+                    "key": "stale-contexts",
+                    "evaluation_contexts": ["production"],
+                },
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, expected_status, response.json())
+        flag = FeatureFlag.objects.get(id=flag_id)
+        self.assertEqual(flag.name, expected_name)
+        self.assertEqual(
+            set(flag.flag_evaluation_contexts.values_list("evaluation_context__name", flat=True)), expected_contexts
+        )
+
+    @parameterized.expand(
+        [
             ("server_renamed_user_linked", "rename", 200),
             ("both_linked_different_dashboards", "link", 409),
         ]
