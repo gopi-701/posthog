@@ -290,6 +290,9 @@ tasks:
     tasks:funnel:
         click: hogli_commands.tasks.funnel:tasks_funnel
         description: Expose dev stack to sandboxes
+    tasks:doctor:
+        click: hogli_commands.tasks.doctor:tasks_doctor
+        description: Check your local Tasks-on-Modal setup and print the fix for each problem (read-only, --json for agents)
 devenv:
     dev:setup:
         click: hogli_commands.devenv.cli:dev_setup
@@ -1297,9 +1300,6 @@ environment:
     sandbox:
         bin_script: sandbox
         description: Manage isolated dev sandboxes
-    tasks:doctor:
-        click: hogli_commands.tasks.doctor:tasks_doctor
-        description: Check your local Tasks-on-Modal setup and print the fix for each problem (read-only, --json for agents)
     start:stripe:mock:
         bin_script: start-stripe-mock
         description: 'Start the local Stripe mock API server'
