@@ -235,6 +235,10 @@ class CuratedGitHubSource:
     def pull_requests_have_body(self) -> bool:
         return self._tables.pull_requests_have_body
 
+    def reads_stored_ci(self, since: datetime) -> bool:
+        """True when ``run_source`` and ``jobs_source`` serve a window from ``since`` out of the stored rows."""
+        return self._stored_ci_covering(since) is not None
+
     def run_source(
         self,
         *,

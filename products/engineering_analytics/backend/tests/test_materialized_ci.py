@@ -30,6 +30,7 @@ from products.data_modeling.backend.facade.models import (
 )
 from products.engineering_analytics.backend.facade.contracts import MATERIALIZED_VIEWS_FEATURE_FLAG
 from products.engineering_analytics.backend.logic.materialized_ci import MAX_MATERIALIZATION_AGE
+from products.engineering_analytics.backend.logic.merge_queue import gate_attempts_sql
 from products.engineering_analytics.backend.logic.queries._curated import CuratedGitHubSource
 from products.engineering_analytics.backend.logic.queries._workflow_filters import WIDEST_SCAN_FLOOR_SLACK
 from products.engineering_analytics.backend.logic.sources import (
@@ -348,6 +349,7 @@ class TestMaterializedCIParity(_WarehouseMixin):
         repository = "example/widgets"
         source = create_github_source(self.team, repository=repository)
         started, completed = _ago_with_duration(1, 120)
+        gate_branch = "trunk-merge/pr-10/abcd"
         self._create_table(
             "github_pull_requests",
             PULL_REQUESTS_COLUMNS,
@@ -384,10 +386,23 @@ class TestMaterializedCIParity(_WarehouseMixin):
                     ),
                     "created_at": (timezone.now() - timedelta(days=10)).strftime("%Y-%m-%dT%H:%M:%SZ"),
                 },
+                _run_row(
+                    102,
+                    "CI",
+                    "gate-head",
+                    "completed",
+                    "cancelled",
+                    started,
+                    completed,
+                    full_name=repository,
+                    head_branch=gate_branch,
+                    actor="trunk-io[bot]",
+                ),
             ],
             source=source,
         )
         jobs = [
+            _job_row(801, 102, "tests", "failure", started=started, completed=completed, head_branch=gate_branch),
             _job_row(501, 100, "tests", "failure", started=started, completed=completed),
             _job_row(502, 100, "tests", "failure", run_attempt=2, started=started, completed=completed),
             _job_row(503, 999, "orphan", "success", started=started, completed=completed),
@@ -532,12 +547,29 @@ class TestMaterializedCIParity(_WarehouseMixin):
                 for kind, sql in queries.items()
             }
 
+        def failed_gate_attempts(*, stored: bool) -> list[tuple]:
+            reader = CuratedGitHubSource.for_team(self.team, source_id=str(source.id), repo=repository)
+            assert reader.reads_stored_ci(_covered_since()) is stored
+            placeholders: dict[str, ast.Expr] = {}
+            attempts = gate_attempts_sql(
+                reader, gate_from=_covered_since(), pull_request_filter="true", placeholders=placeholders
+            )
+            return list(
+                reader.run(
+                    f"SELECT pr_number, attempt FROM ({attempts}) WHERE failed",
+                    query_type="engineering_analytics.test_stored_ci",
+                    placeholders=placeholders,
+                ).results
+                or []
+            )
+
         with patch("posthoganalytics.feature_enabled", return_value=False):
             live = read()
             future = timezone.now() + timedelta(days=1)
             assert read(floor=future) == {"runs": [], "jobs": [], "costs": []}
-        assert len(live["runs"]) == 2
-        assert len(live["jobs"]) == 5
+            assert failed_gate_attempts(stored=False) == [(10, gate_branch)]
+        assert len(live["runs"]) == 3
+        assert len(live["jobs"]) == 6
         assert any(row[3] for row in live["jobs"])
 
         queries = ci_rows.build_team_views(self.team)
@@ -595,6 +627,7 @@ class TestMaterializedCIParity(_WarehouseMixin):
             assert observed == live, repr({"stored": observed, "live": live})
             assert read(stored=True, floor=timezone.now() - timedelta(days=2)) == live
             assert read(stored=True, floor=future) == {"runs": [], "jobs": [], "costs": []}
+            assert failed_gate_attempts(stored=True) == [(10, gate_branch)]
 
         self._create_table(
             "skewed_ci_runs",

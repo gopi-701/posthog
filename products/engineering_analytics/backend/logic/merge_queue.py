@@ -142,17 +142,30 @@ def gate_attempts_sql(
     """
     placeholders["gate_from"] = ast.Constant(value=gate_from)
     placeholders["run_started_floor"] = run_started_floor_constant(gate_from)
+    runs_source = curated.run_source(started_floor=True, since=gate_from)
+    gate_run_in_window = "{run}.is_merge_queue AND {run}.run_started_at >= {{gate_from}}"
     jobs_source = curated.jobs_source(created_floor=True, since=gate_from)
     if jobs_source is None:
         failed_jobs_join = ""
         has_failed_job = "false"
     else:
         placeholders["job_created_floor"] = run_windowed_job_created_floor_constant(gate_from)
+        # Only a gate run's jobs can fail an attempt. The run decides which jobs those are, because a
+        # Depot job does not carry its gate branch. A raw read would build the whole runs source a
+        # second time for this filter, so only a read of the stored rows applies it.
+        gate_jobs_only = (
+            f"""AND (j.ci_engine, j.run_id) IN (
+                    SELECT gate.ci_engine, gate.id FROM {runs_source} AS gate WHERE {gate_run_in_window.format(run="gate")}
+                )"""
+            if curated.reads_stored_ci(gate_from)
+            else ""
+        )
         failed_jobs_join = f"""
         LEFT JOIN (
             SELECT j.ci_engine AS ci_engine, j.run_id AS run_id, 1 AS has_failed_job
             FROM {jobs_source} AS j
             WHERE NOT j.is_rerun_copy AND j.conclusion IN ({DECISIVE_FAILURE_CONCLUSIONS_SQL})
+                {gate_jobs_only}
             GROUP BY j.ci_engine, j.run_id
         ) AS fj ON fj.run_id = r.id AND fj.ci_engine = r.ci_engine"""
         # A missed outer-join row lands NULL or 0 depending on ``join_use_nulls``.
@@ -167,10 +180,9 @@ def gate_attempts_sql(
             countIf({run_pending_expr("r.status", "r.stopped_reporting")} OR r.updated_at IS NULL) AS unfinished,
             max({failed}) AS failed,
             any(pr.merged_at) AS merged_at
-        FROM {curated.run_source(started_floor=True, since=gate_from)} AS r
+        FROM {runs_source} AS r
         INNER JOIN {curated.pr_source()} AS pr ON pr.number = r.pr_number{failed_jobs_join}
-        WHERE r.is_merge_queue
-            AND r.run_started_at >= {{gate_from}}
+        WHERE {gate_run_in_window.format(run="r")}
             AND (pr.merged_at IS NULL OR r.run_started_at <= pr.merged_at)
             AND ({pull_request_filter})
         GROUP BY r.pr_number, attempt
