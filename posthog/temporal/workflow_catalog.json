@@ -1485,6 +1485,11 @@
     "task_queues": "GENERAL_PURPOSE_TASK_QUEUE"
   },
   {
+    "temporal_workflow_type": "wa-digest-audience-seed",
+    "product": "web_analytics",
+    "task_queues": "WEEKLY_DIGEST_TASK_QUEUE"
+  },
+  {
     "temporal_workflow_type": "wa-digest-notification",
     "product": "web_analytics",
     "task_queues": "WEEKLY_DIGEST_TASK_QUEUE"
