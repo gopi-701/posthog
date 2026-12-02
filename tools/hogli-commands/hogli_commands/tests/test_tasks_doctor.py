@@ -95,7 +95,7 @@ def stack(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Stack:
         stack.dsns.append(dsn)
         return stack.orgs
 
-    def box_results(name: str, laptop_dns: str | None) -> list[doctor.Result] | None:
+    def box_results(name: str, laptop_dns: str | None) -> list[doctor.CheckResult] | None:
         stack.boxes.append((name, laptop_dns))
         if stack.box is None:
             return None
@@ -506,12 +506,16 @@ def test_box_results_run_the_doctor_on_the_box_with_any_lent_secrets(monkeypatch
     commands: list[list[str]] = []
     report = {"ok": False, "checks": [{"name": "provider", "status": "fail", "reason": "unset", "fix": "x"}]}
 
-    def run_in_workspace(name: str, command: list[str], **_kwargs: Any) -> subprocess.CompletedProcess[str]:
+    def run_in_workspace(name: str, command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        assert kwargs["in_flox"] is True
         commands.append(command)
         return subprocess.CompletedProcess(command, 1, f"flox ready\n{json.dumps(report, indent=2)}\n", "")
 
     monkeypatch.setattr(doctor.secrets_lend, "install_box_script", lambda _name: None)
+    monkeypatch.setattr(doctor, "_skip_startup_wait", lambda: None)
     monkeypatch.setattr(doctor.coder, "run_in_workspace", run_in_workspace)
 
-    assert doctor._box_results("box", _DNS) == [doctor.Result("provider", "fail", "unset", "x")]
-    assert f"devbox-secrets run --optional -- ./bin/hogli tasks:doctor --json --funnel-host {_DNS}" in commands[0][-1]
+    assert doctor._box_results("box", _DNS) == [doctor.CheckResult("provider", doctor.CheckStatus.ERROR, "unset", "x")]
+    assert " ".join(commands[0]).endswith(
+        f"devbox-secrets run --optional -- ./bin/hogli tasks:doctor --json --funnel-host {_DNS}"
+    )

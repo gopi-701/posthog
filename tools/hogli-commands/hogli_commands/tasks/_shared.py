@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import json
 import shutil
+import subprocess
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -12,6 +13,7 @@ from typing import Any, Literal
 import click
 
 from hogli_commands import env_file, gateway, posthog_auth
+from hogli_commands.devbox import coder
 
 ENV = ".env"
 ENV_LOCAL = ".env.local"
@@ -39,6 +41,8 @@ LOCAL_HOSTS = ("localhost", "127.0.0.1", "host.docker.internal")
 LEGACY_KEYS = ("SANDBOX_LLM_GATEWAY_URL", "SANDBOX_AI_GATEWAY_WORKER_URL")
 RESTART_COMMAND = "hogli stop && hogli up -d"
 OUTPUT_WIDTH = 100
+TAILSCALE_TIMEOUT_SECONDS = 30
+TAILSCALE_STEP = "Tailscale: install, join the PostHog tailnet, enable Funnel"
 
 TokenState = Literal["live", "expiring", "unchecked", "dead"]
 
@@ -296,13 +300,39 @@ def probe(
     return Probe(check=check, status=status)
 
 
-def last_json_object(output: str) -> dict[str, Any] | None:
-    lines = output.splitlines()
-    starts = [index for index, line in enumerate(lines) if line.startswith("{")]
-    if not starts:
-        return None
+def tailscale(
+    args: list[str], *, timeout_seconds: float = TAILSCALE_TIMEOUT_SECONDS
+) -> subprocess.CompletedProcess[str]:
+    cli = coder.tailscale_cli()
+    if cli is None:
+        raise click.ClickException(TAILSCALE_STEP)
+    path, env = cli
     try:
-        report = json.loads("\n".join(lines[starts[-1] :]))
-    except ValueError:
-        return None
-    return report if isinstance(report, dict) else None
+        completed = subprocess.run(
+            [path, *args],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=timeout_seconds,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        raise click.ClickException(f"`tailscale {' '.join(args)}` timed out")
+    if completed.returncode != 0:
+        detail = (completed.stderr or completed.stdout).strip()
+        raise click.ClickException(f"`tailscale {' '.join(args)}` failed: {detail}")
+    return completed
+
+
+def funnel_config(*, timeout_seconds: float = TAILSCALE_TIMEOUT_SECONDS) -> dict[str, Any]:
+    output = tailscale(["funnel", "status", "--json"], timeout_seconds=timeout_seconds).stdout.strip()
+    if not output:
+        return {}
+    try:
+        config = json.loads(output)
+    except json.JSONDecodeError:
+        raise click.ClickException("`tailscale funnel status --json` is not JSON")
+    if not isinstance(config, dict):
+        raise click.ClickException("`tailscale funnel status --json` has an odd shape")
+    return config

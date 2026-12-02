@@ -27,7 +27,6 @@ GATE_PORT = 8011
 MCP_PORT = 8787
 STATE_PATH = Path.home() / ".hogli" / "tasks-funnel.json"
 FORWARD_LOG_PATH = Path.home() / ".hogli" / "tasks-funnel-forward.log"
-TAILSCALE_TIMEOUT_SECONDS = 30
 REMOTE_SETUP_TIMEOUT_SECONDS = 180
 FORWARD_READY_SECONDS = 30
 FORWARD_STOP_SECONDS = 5
@@ -37,7 +36,6 @@ PUBLIC_READY_ROUNDS = 3
 PUBLIC_PROBE_INTERVAL_SECONDS = 2
 PUBLIC_PROBE_TIMEOUT_SECONDS = 5
 
-TAILSCALE_STEP = "Tailscale: install, join the PostHog tailnet, enable Funnel"
 SETUP_STEP = "Funnel URLs not set: hogli tasks:setup"
 GATE_STEP = "Gate on 8011 not answering: hogli up -d (on the devbox with --devbox)"
 MODAL_STEP = "No Modal token on the laptop: hogli tasks:setup"
@@ -86,7 +84,7 @@ def tasks_funnel() -> None:
 def up(devbox_target: str | None, dry_run: bool, non_interactive: bool) -> None:
     dns = coder.tailscale_self_dns()
     if dns is None:
-        _exit_with_steps({"tailscale": TAILSCALE_STEP})
+        _exit_with_steps({"tailscale": _shared.TAILSCALE_STEP})
     state = _load_state()
     devbox = None
     if devbox_target is not None:
@@ -95,7 +93,7 @@ def up(devbox_target: str | None, dry_run: bool, non_interactive: bool) -> None:
     if state.devbox is not None and state.devbox != devbox:
         raise click.ClickException(f"Funnel is up for {state.devbox}: hogli tasks:funnel down")
     targets = _targets(devbox)
-    funnels = _plan_funnels(_read_serve_config(), targets, state.funnels)
+    funnels = _plan_funnels(_shared.funnel_config(), targets, state.funnels)
     foreign = [funnel for funnel in funnels if funnel.ownership == "foreign"]
     if foreign:
         _refuse(foreign)
@@ -112,7 +110,7 @@ def up(devbox_target: str | None, dry_run: bool, non_interactive: bool) -> None:
     owned = dict(state.funnels)
     added = [funnel for funnel in funnels if funnel.ownership in ("free", "stale")]
     for funnel in added:
-        _tailscale(["funnel", "--bg", "--yes", f"--https={funnel.port}", funnel.target])
+        _shared.tailscale(["funnel", "--bg", "--yes", f"--https={funnel.port}", funnel.target])
         owned[funnel.port] = funnel.target
         _save_state(State(devbox=devbox, forward_pid=forward_pid, funnels=owned))
     public = not added or _wait_until_public(dns, sorted(targets))
@@ -132,7 +130,7 @@ def up(devbox_target: str | None, dry_run: bool, non_interactive: bool) -> None:
 @click.option("--dry-run", is_flag=True, help="Show plan only.")
 def down(dry_run: bool) -> None:
     state = _load_state()
-    config = _read_serve_config() if state.funnels else {}
+    config = _shared.funnel_config() if state.funnels else {}
     _shared.echo(click.style("Plan", bold=True))
     removals = []
     for port, target in state.funnels.items():
@@ -151,7 +149,7 @@ def down(dry_run: bool) -> None:
         return
 
     for port in removals:
-        _tailscale(["funnel", f"--https={port}", "off"])
+        _shared.tailscale(["funnel", f"--https={port}", "off"])
     if forward_alive and state.forward_pid is not None:
         _stop_forward(state.forward_pid)
     STATE_PATH.unlink(missing_ok=True)
@@ -168,7 +166,7 @@ def status(as_json: bool) -> None:
     funnels_error = None
     if dns is not None:
         try:
-            funnels = _plan_funnels(_read_serve_config(), targets, state.funnels)
+            funnels = _plan_funnels(_shared.funnel_config(), targets, state.funnels)
         except click.ClickException as error:
             funnels_error = error.message
     forward_alive = _forward_alive(state.forward_pid, state.devbox)
@@ -224,42 +222,6 @@ def _targets(devbox: str | None) -> dict[int, str]:
         _shared.FUNNEL_API_PORT: f"http://127.0.0.1:{api_port}",
         _shared.FUNNEL_MCP_PORT: f"http://127.0.0.1:{mcp_port}",
     }
-
-
-def _tailscale(args: list[str]) -> subprocess.CompletedProcess[str]:
-    cli = coder.tailscale_cli()
-    if cli is None:
-        _exit_with_steps({"tailscale": TAILSCALE_STEP})
-    path, env = cli
-    try:
-        completed = subprocess.run(
-            [path, *args],
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            env=env,
-            timeout=TAILSCALE_TIMEOUT_SECONDS,
-            check=False,
-        )
-    except subprocess.TimeoutExpired:
-        raise click.ClickException(f"`tailscale {' '.join(args)}` timed out")
-    if completed.returncode != 0:
-        detail = (completed.stderr or completed.stdout).strip()
-        raise click.ClickException(f"`tailscale {' '.join(args)}` failed: {detail}")
-    return completed
-
-
-def _read_serve_config() -> dict[str, Any]:
-    output = _tailscale(["funnel", "status", "--json"]).stdout.strip()
-    if not output:
-        return {}
-    try:
-        config = json.loads(output)
-    except json.JSONDecodeError:
-        raise click.ClickException("`tailscale funnel status --json` is not JSON")
-    if not isinstance(config, dict):
-        raise click.ClickException("`tailscale funnel status --json` has an odd shape")
-    return config
 
 
 def _served(config: Mapping[str, Any], port: int) -> str | None:

@@ -8,7 +8,7 @@ import contextlib
 import subprocess
 from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Literal
@@ -17,8 +17,13 @@ from urllib.parse import urlsplit
 import click
 from hogli.manifest import REPO_ROOT, get_manifest
 
-from hogli_commands import env_file
+from hogli_commands import (
+    doctor as hogli_doctor,
+    env_file,
+)
 from hogli_commands.devbox import coder, secrets_lend
+from hogli_commands.devbox.cli import _skip_startup_wait
+from hogli_commands.doctor import CheckResult, CheckStatus
 from hogli_commands.tasks import _shared
 from hogli_commands.tasks._shared import (
     ENV,
@@ -34,8 +39,7 @@ from hogli_commands.tasks._shared import (
 
 Status = Literal["pass", "warn", "fail", "skip"]
 ModalVerdict = Literal["accepted", "rejected", "unreachable", "missing"]
-Check = Callable[[], "Result"]
-NamedCheck = tuple[str, Check]
+NamedCheck = tuple[str, Callable[[], CheckResult]]
 EnvFiles = Mapping[str, Mapping[str, list[str]]]
 
 TRACKED_KEYS = (
@@ -100,20 +104,19 @@ ORDER BY created_at
 LIMIT %s
 """
 
-STYLES: Mapping[Status, tuple[str, str | None]] = {
-    "pass": ("✓", "green"),
-    "warn": ("!", "yellow"),
-    "fail": ("✗", "red"),
-    "skip": ("-", None),
+STATUS_NAMES: Mapping[CheckStatus, Status] = {
+    CheckStatus.OK: "pass",
+    CheckStatus.WARNING: "warn",
+    CheckStatus.ERROR: "fail",
+    CheckStatus.SKIP: "skip",
 }
-
-
-@dataclass(frozen=True)
-class Result:
-    name: str
-    status: Status
-    reason: str
-    fix: str | None = None
+STATUSES: Mapping[str, CheckStatus] = {name: status for status, name in STATUS_NAMES.items()}
+STYLES: Mapping[CheckStatus, tuple[str, str | None]] = {
+    CheckStatus.OK: ("✓", "green"),
+    CheckStatus.WARNING: ("!", "yellow"),
+    CheckStatus.ERROR: ("✗", "red"),
+    CheckStatus.SKIP: ("-", None),
+}
 
 
 @dataclass(frozen=True)
@@ -188,7 +191,7 @@ def tasks_doctor(as_json: bool, devbox_name: str | None, funnel_host: str | None
         _shared.echo(json.dumps(report(results), indent=2, ensure_ascii=False))
     else:
         _print(results)
-    if any(result.status == "fail" for result in results):
+    if any(result.status == CheckStatus.ERROR for result in results):
         raise SystemExit(1)
 
 
@@ -200,10 +203,18 @@ def _resolve_devbox(target: str) -> str:
         return target
 
 
-def report(results: list[Result]) -> dict[str, object]:
+def report(results: list[CheckResult]) -> dict[str, object]:
     return {
-        "ok": all(result.status != "fail" for result in results),
-        "checks": [asdict(result) for result in results],
+        "ok": all(result.status != CheckStatus.ERROR for result in results),
+        "checks": [
+            {
+                "name": result.name,
+                "status": STATUS_NAMES[result.status],
+                "reason": result.summary,
+                "fix": result.remediation,
+            }
+            for result in results
+        ],
         "fixes": _fixes(results),
     }
 
@@ -214,14 +225,14 @@ def run_checks(
     devbox_name: str | None,
     secret_marker: str | None,
     funnel_host: str | None = None,
-) -> list[Result]:
+) -> list[CheckResult]:
     if devbox_name is not None:
         return _devbox_checks(devbox_name)
     texts = _shared.read_env(root)
     env = Env.from_texts(texts, environ, secret_marker)
     on_box = environ.get("CODER_WORKSPACE_NAME")
     funnel_fix = f"on the laptop: {FUNNEL_FIX} --devbox {on_box}" if on_box else FUNNEL_FIX
-    return _run_parallel(
+    return hogli_doctor.run_checks(
         [
             *_env_checks(env, funnel_fix),
             ("funnel_public", lambda: check_funnel_public(env, _tailscale_dns(), funnel_fix)),
@@ -233,39 +244,42 @@ def run_checks(
     )
 
 
-def _devbox_checks(devbox_name: str) -> list[Result]:
+def _devbox_checks(devbox_name: str) -> list[CheckResult]:
     laptop_dns = _tailscale_dns()
     with ThreadPoolExecutor(max_workers=2) as pool:
         remote = pool.submit(_box_results, devbox_name, laptop_dns)
         forward = pool.submit(_port_forward, devbox_name)
         box_results, forward_result = remote.result(), forward.result()
     if box_results is None:
-        return [Result("devbox", "fail", f"no ssh to {devbox_name}", DEVBOX_SSH_FIX), forward_result]
+        return [CheckResult("devbox", CheckStatus.ERROR, f"no ssh to {devbox_name}", DEVBOX_SSH_FIX), forward_result]
     urls = _shared.funnel_urls(laptop_dns) if laptop_dns else {}
     laptop = Env.from_texts({ENV: "".join(f"{key}={value}\n" for key, value in urls.items())}, {}, None)
     funnel_fix = f"{FUNNEL_FIX} --devbox {devbox_name}"
-    public = _guarded("funnel_public", lambda: check_funnel_public(laptop, laptop_dns, funnel_fix))
+    (public,) = hogli_doctor.run_checks(
+        [("funnel_public", lambda: check_funnel_public(laptop, laptop_dns, funnel_fix))]
+    )
     return [*(result for result in box_results if result.name != "funnel_public"), public, forward_result]
 
 
-def _box_results(devbox_name: str, laptop_dns: str | None) -> list[Result] | None:
+def _box_results(devbox_name: str, laptop_dns: str | None) -> list[CheckResult] | None:
     args = ["tasks:doctor", "--json", *(["--funnel-host", laptop_dns] if laptop_dns else [])]
     try:
         with contextlib.redirect_stdout(sys.stderr):
             secrets_lend.install_box_script(devbox_name)
+        _skip_startup_wait()
         completed = coder.run_in_workspace(
             devbox_name,
-            coder.remote_hogli(args, runner=secrets_lend.OPTIONAL_LENT_RUNNER),
+            [*secrets_lend.OPTIONAL_LENT_RUNNER, "./bin/hogli", *args],
             timeout=REMOTE_TIMEOUT_SECONDS,
-            env={**os.environ, "CODER_SSH_WAIT": "no"},
+            in_flox=True,
         )
     except (OSError, SystemExit, subprocess.TimeoutExpired):
         return None
-    report = _shared.last_json_object(completed.stdout)
+    report = coder.remote_json(completed.stdout)
     checks = report.get("checks") if report is not None else None
     if not isinstance(checks, list):
         return None
-    return [Result(**check) for check in checks]
+    return [CheckResult(check["name"], STATUSES[check["status"]], check["reason"], check["fix"]) for check in checks]
 
 
 def _env_checks(env: Env, funnel_fix: str) -> list[NamedCheck]:
@@ -283,39 +297,27 @@ def _env_checks(env: Env, funnel_fix: str) -> list[NamedCheck]:
     ]
 
 
-def _run_parallel(checks: list[NamedCheck]) -> list[Result]:
-    with ThreadPoolExecutor(max_workers=len(checks)) as pool:
-        return list(pool.map(lambda named: _guarded(*named), checks))
-
-
-def _guarded(name: str, check: Check) -> Result:
-    try:
-        return check()
-    except Exception as error:
-        return Result(name, "fail", f"crashed ({type(error).__name__})")
-
-
-def check_provider(env: Env) -> Result:
+def check_provider(env: Env) -> CheckResult:
     value = env.get("SANDBOX_PROVIDER")
     source = env.source("SANDBOX_PROVIDER")
     if value == PROVIDER:
-        return Result("provider", "pass", f"{value} (from {source})")
+        return CheckResult("provider", CheckStatus.OK, f"{value} (from {source})")
     if value is None:
-        return Result("provider", "fail", "unset", SETUP_FIX)
-    return Result("provider", "fail", f"{value!r} in {source}", SETUP_FIX)
+        return CheckResult("provider", CheckStatus.ERROR, "unset", SETUP_FIX)
+    return CheckResult("provider", CheckStatus.ERROR, f"{value!r} in {source}", SETUP_FIX)
 
 
-def check_shadowing(env: Env) -> Result:
+def check_shadowing(env: Env) -> CheckResult:
     local = env.files[ENV_LOCAL]
     shadowed = [key for key in TRACKED_KEYS if key in env.files[ENV] and key in local and env.get(key) != local[key][0]]
     if not shadowed:
-        return Result("shadowing", "pass", "none")
+        return CheckResult("shadowing", CheckStatus.OK, "none")
     keys = ", ".join(shadowed)
     reason = f"{ENV} hides {ENV_LOCAL}: {keys}"
-    return Result("shadowing", "warn", reason, f"keep {keys} in one file")
+    return CheckResult("shadowing", CheckStatus.WARNING, reason, f"keep {keys} in one file")
 
 
-def check_shell(env: Env) -> Result:
+def check_shell(env: Env) -> CheckResult:
     stale = [
         key
         for key in TRACKED_KEYS
@@ -325,29 +327,29 @@ def check_shell(env: Env) -> Result:
         and env.shell[key] not in env.loaded(key) | env.local(key)
     ]
     if not stale:
-        return Result("shell", "pass", "matches env files")
-    return Result("shell", "warn", f"stale: {', '.join(stale)}", REACTIVATE_FIX)
+        return CheckResult("shell", CheckStatus.OK, "matches env files")
+    return CheckResult("shell", CheckStatus.WARNING, f"stale: {', '.join(stale)}", REACTIVATE_FIX)
 
 
-def check_modal(env: Env) -> Result:
+def check_modal(env: Env) -> CheckResult:
     token_id, secret = (env.get(key) for key in MODAL_KEYS)
     source = ""
     if not token_id or not secret:
         toml_token = modal_toml_token(MODAL_TOML_PATH)
         if toml_token is None:
-            return Result("modal", "fail", "unset", MODAL_FIX)
+            return CheckResult("modal", CheckStatus.ERROR, "unset", MODAL_FIX)
         (token_id, secret), source = toml_token, f", {MODAL_TOML_PATH.name}"
     elif any(env.is_reference(key) for key in MODAL_KEYS):
-        return Result("modal", "skip", "1Password ref")
+        return CheckResult("modal", CheckStatus.SKIP, "1Password ref")
     verdict = modal_verify(token_id, secret)
     masked = _shared.mask_secret(token_id)
     if verdict == "accepted":
-        return Result("modal", "pass", f"accepted ({masked}{source})")
+        return CheckResult("modal", CheckStatus.OK, f"accepted ({masked}{source})")
     if verdict == "rejected":
-        return Result("modal", "fail", f"rejected ({masked})", MODAL_FIX)
+        return CheckResult("modal", CheckStatus.ERROR, f"rejected ({masked})", MODAL_FIX)
     if verdict == "missing":
-        return Result("modal", "warn", "modal package missing, unchecked")
-    return Result("modal", "warn", "Modal unreachable, unchecked")
+        return CheckResult("modal", CheckStatus.WARNING, "modal package missing, unchecked")
+    return CheckResult("modal", CheckStatus.WARNING, "Modal unreachable, unchecked")
 
 
 def modal_toml_token(path: Path) -> tuple[str, str] | None:
@@ -380,43 +382,43 @@ def modal_verify(token_id: str, secret: str) -> ModalVerdict:
     return "unreachable"
 
 
-def check_gateway_url(env: Env) -> Result:
+def check_gateway_url(env: Env) -> CheckResult:
     value = env.get("SANDBOX_AI_GATEWAY_URL")
     if value == GATEWAY_URL:
-        return Result("gateway_url", "pass", value)
+        return CheckResult("gateway_url", CheckStatus.OK, value)
     if value is None:
-        return Result("gateway_url", "fail", "unset", SETUP_FIX)
+        return CheckResult("gateway_url", CheckStatus.ERROR, "unset", SETUP_FIX)
     if urlsplit(value).hostname == LEGACY_GATEWAY_HOST:
         reason = f"{value} is the legacy gateway"
-        return Result("gateway_url", "fail", reason, SETUP_FIX)
-    return Result("gateway_url", "fail", f"{value}, expected {GATEWAY_URL}", SETUP_FIX)
+        return CheckResult("gateway_url", CheckStatus.ERROR, reason, SETUP_FIX)
+    return CheckResult("gateway_url", CheckStatus.ERROR, f"{value}, expected {GATEWAY_URL}", SETUP_FIX)
 
 
-def check_gateway_products(env: Env) -> Result:
+def check_gateway_products(env: Env) -> CheckResult:
     products = _shared.product_entries(env.get("SANDBOX_AI_GATEWAY_PRODUCTS"))
     if products == [_shared.ALL_PRODUCTS]:
-        return Result("gateway_products", "pass", f"{_shared.ALL_PRODUCTS} (all)")
+        return CheckResult("gateway_products", CheckStatus.OK, f"{_shared.ALL_PRODUCTS} (all)")
     if GATEWAY_PRODUCT in products:
-        return Result("gateway_products", "pass", ",".join(products))
+        return CheckResult("gateway_products", CheckStatus.OK, ",".join(products))
     if not products:
-        return Result("gateway_products", "fail", "unset", SETUP_FIX)
+        return CheckResult("gateway_products", CheckStatus.ERROR, "unset", SETUP_FIX)
     reason = f"list lacks {GATEWAY_PRODUCT}"
-    return Result("gateway_products", "fail", reason, PRODUCTS_FIX)
+    return CheckResult("gateway_products", CheckStatus.ERROR, reason, PRODUCTS_FIX)
 
 
-def check_dev_token(env: Env, now: datetime) -> Result:
+def check_dev_token(env: Env, now: datetime) -> CheckResult:
     token = env.get(TOKEN_KEY)
     if not token:
-        return Result("dev_token", "fail", "unset", SETUP_FIX)
+        return CheckResult("dev_token", CheckStatus.ERROR, "unset", SETUP_FIX)
     if env.is_reference(TOKEN_KEY):
-        return Result("dev_token", "skip", "1Password ref")
+        return CheckResult("dev_token", CheckStatus.SKIP, "1Password ref")
     masked = _shared.mask_secret(token)
     health = _shared.token_health(token, timeout_seconds=TOKEN_CHECK_TIMEOUT_SECONDS)
     problem = (health.problem or "").replace(token, masked)
     if health.state == "unchecked":
-        return Result("dev_token", "warn", f"{masked}: {problem}")
+        return CheckResult("dev_token", CheckStatus.WARNING, f"{masked}: {problem}")
     if health.state == "dead":
-        return Result("dev_token", "fail", f"{masked}: {problem}", REFRESH_FIX)
+        return CheckResult("dev_token", CheckStatus.ERROR, f"{masked}: {problem}", REFRESH_FIX)
     assert health.expires_at is not None
     budget = ""
     if health.remaining_usd is not None:
@@ -424,18 +426,18 @@ def check_dev_token(env: Env, now: datetime) -> Result:
         budget = f", ${health.remaining_usd:.2f}{cap} left"
     detail = f"{masked} expires in {_duration(health.expires_at - now)}{budget}"
     if health.state == "expiring":
-        return Result("dev_token", "warn", detail, REFRESH_FIX)
+        return CheckResult("dev_token", CheckStatus.WARNING, detail, REFRESH_FIX)
     if health.remaining_usd is not None and health.remaining_usd < BUDGET_WARN_USD:
-        return Result("dev_token", "warn", f"{detail}, budget low", REFRESH_FIX)
-    return Result("dev_token", "pass", detail)
+        return CheckResult("dev_token", CheckStatus.WARNING, f"{detail}, budget low", REFRESH_FIX)
+    return CheckResult("dev_token", CheckStatus.OK, detail)
 
 
-def check_funnel(env: Env, name: FunnelCheck, fix: str) -> Result:
+def check_funnel(env: Env, name: FunnelCheck, fix: str) -> CheckResult:
     spec = FUNNEL_PROBES[name]
     url = env.get(spec.key)
     problem = _public_url_problem(spec.key, url)
     if problem is not None:
-        return Result(name, "fail", problem, SETUP_FIX)
+        return CheckResult(name, CheckStatus.ERROR, problem, SETUP_FIX)
     assert url is not None
     expected = spec.expected
     check = _shared.ProbeCheck(
@@ -443,25 +445,25 @@ def check_funnel(env: Env, name: FunnelCheck, fix: str) -> Result:
     )
     code = _shared.probe(check, timeout_seconds=HTTP_TIMEOUT_SECONDS).status
     if code == expected:
-        return Result(name, "pass", f"{url} gated ({code})")
+        return CheckResult(name, CheckStatus.OK, f"{url} gated ({code})")
     if code is None:
-        return Result(name, "fail", f"{url} not answering", fix)
+        return CheckResult(name, CheckStatus.ERROR, f"{url} not answering", fix)
     if code == 502:
-        return Result(name, "fail", f"{url} 502: {spec.service} down", RESTART_FIX)
+        return CheckResult(name, CheckStatus.ERROR, f"{url} 502: {spec.service} down", RESTART_FIX)
     if code in spec.ungated:
-        return Result(name, "warn", f"{url} {code} without a token: ungated", fix)
-    return Result(name, "fail", f"{url} {code}, expected {expected}", fix)
+        return CheckResult(name, CheckStatus.WARNING, f"{url} {code} without a token: ungated", fix)
+    return CheckResult(name, CheckStatus.ERROR, f"{url} {code}, expected {expected}", fix)
 
 
-def check_worker(env: Env) -> Result:
+def check_worker(env: Env) -> CheckResult:
     if sys.platform != "linux":
-        return Result("worker", "skip", f"unreadable on {sys.platform}")
+        return CheckResult("worker", CheckStatus.SKIP, f"unreadable on {sys.platform}")
     pids = worker_pids()
     if not pids:
-        return Result("worker", "skip", "not running")
+        return CheckResult("worker", CheckStatus.SKIP, "not running")
     environs = [environ for environ in map(worker_environ, pids) if environ is not None]
     if not environs:
-        return Result("worker", "skip", "unreadable")
+        return CheckResult("worker", CheckStatus.SKIP, "unreadable")
     stale = sorted(
         {
             key
@@ -471,8 +473,8 @@ def check_worker(env: Env) -> Result:
         }
     )
     if not stale:
-        return Result("worker", "pass", "matches env files")
-    return Result("worker", "fail", f"stale: {', '.join(stale)}", RESTART_FIX)
+        return CheckResult("worker", CheckStatus.OK, "matches env files")
+    return CheckResult("worker", CheckStatus.ERROR, f"stale: {', '.join(stale)}", RESTART_FIX)
 
 
 def worker_pids() -> list[int]:
@@ -497,70 +499,61 @@ def worker_environ(pid: int) -> dict[str, str] | None:
     return {key: value for key, _, value in entries}
 
 
-def check_on_box(env: Env, on_box: str | None, funnel_host: str | None) -> Result:
+def check_on_box(env: Env, on_box: str | None, funnel_host: str | None) -> CheckResult:
     if not on_box:
-        return Result("devbox", "skip", "not on a devbox")
+        return CheckResult("devbox", CheckStatus.SKIP, "not on a devbox")
     if funnel_host is not None:
         wrong = [key for key, value in _shared.funnel_urls(funnel_host).items() if env.get(key) != value]
         if wrong:
-            return Result(
+            return CheckResult(
                 "devbox",
-                "fail",
+                CheckStatus.ERROR,
                 f"{', '.join(wrong)} not at {funnel_host}",
                 f"on the laptop: {FUNNEL_FIX} --devbox {on_box}",
             )
-        return Result("devbox", "pass", f"{on_box}: URLs at {funnel_host}")
+        return CheckResult("devbox", CheckStatus.OK, f"{on_box}: URLs at {funnel_host}")
     host = urlsplit(env.get("SANDBOX_API_URL") or "").hostname
     if host is None:
-        return Result("devbox", "skip", f"{on_box}: SANDBOX_API_URL unset")
-    return Result("devbox", "pass", f"{on_box}: Funnel on {host}")
+        return CheckResult("devbox", CheckStatus.SKIP, f"{on_box}: SANDBOX_API_URL unset")
+    return CheckResult("devbox", CheckStatus.OK, f"{on_box}: Funnel on {host}")
 
 
-def _port_forward(devbox_name: str) -> Result:
+def _port_forward(devbox_name: str) -> CheckResult:
     closed = [str(port) for port in _shared.DEVBOX_FORWARD_PORTS if not _shared.port_open(port)]
     if not closed:
-        return Result("forward", "pass", f"port forward to {devbox_name} up")
+        return CheckResult("forward", CheckStatus.OK, f"port forward to {devbox_name} up")
     reason = f"port forward down ({', '.join(closed)})"
-    return Result("forward", "fail", reason, f"{FUNNEL_FIX} --devbox {devbox_name}")
+    return CheckResult("forward", CheckStatus.ERROR, reason, f"{FUNNEL_FIX} --devbox {devbox_name}")
 
 
-def check_funnel_public(env: Env, local_dns: str | None, fix: str) -> Result:
+def check_funnel_public(env: Env, local_dns: str | None, fix: str) -> CheckResult:
     api_url, mcp_url = (env.get(key) or "" for key in FUNNEL_KEYS)
     host = urlsplit(api_url).hostname
     if host is None:
-        return Result("funnel_public", "skip", "SANDBOX_API_URL is unset")
+        return CheckResult("funnel_public", CheckStatus.SKIP, "SANDBOX_API_URL is unset")
     if local_dns is None:
-        return Result("funnel_public", "skip", "Tailscale not connected")
+        return CheckResult("funnel_public", CheckStatus.SKIP, "Tailscale not connected")
     if host != local_dns:
         reason = f"Funnel on {host}: check there"
-        return Result("funnel_public", "skip", reason)
+        return CheckResult("funnel_public", CheckStatus.SKIP, reason)
     allowed = funnel_allowed()
     if allowed is None:
-        return Result("funnel_public", "warn", "tailscale funnel status unreadable", fix)
+        return CheckResult("funnel_public", CheckStatus.WARNING, "tailscale funnel status unreadable", fix)
     ports = sorted(
         {urlsplit(url).port or _shared.FUNNEL_API_PORT for url in (api_url, mcp_url) if urlsplit(url).hostname == host}
     )
     private = [str(port) for port in ports if f"{host}:{port}" not in allowed]
     if private:
         reason = f"port {', '.join(private)} tailnet-only"
-        return Result("funnel_public", "fail", reason, fix)
-    return Result("funnel_public", "pass", f"public on {', '.join(map(str, ports))}")
+        return CheckResult("funnel_public", CheckStatus.ERROR, reason, fix)
+    return CheckResult("funnel_public", CheckStatus.OK, f"public on {', '.join(map(str, ports))}")
 
 
 def funnel_allowed() -> set[str] | None:
-    cli = coder.tailscale_cli()
-    if cli is None:
-        return None
-    path, tailscale_env = cli
-    completed = _run([path, "funnel", "status", "--json"], timeout_seconds=TAILSCALE_TIMEOUT_SECONDS, env=tailscale_env)
-    if completed is None or completed.returncode != 0:
-        return None
     try:
-        status = json.loads(completed.stdout or "{}")
-    except json.JSONDecodeError:
+        status = _shared.funnel_config(timeout_seconds=TAILSCALE_TIMEOUT_SECONDS)
+    except click.ClickException:
         return None
-    if not isinstance(status, dict):
-        return set()
     configs = [status, *(status.get("Foreground") or {}).values()]
     return {host_port for config in configs for host_port, on in (config.get("AllowFunnel") or {}).items() if on}
 
@@ -569,19 +562,19 @@ def _tailscale_dns() -> str | None:
     return coder.tailscale_self_dns(timeout_seconds=TAILSCALE_TIMEOUT_SECONDS)
 
 
-def check_org_plan(env: Env) -> Result:
+def check_org_plan(env: Env) -> CheckResult:
     orgs = org_plans(env.get("DATABASE_URL") or env.shell.get("DATABASE_URL") or DATABASE_URL_DEFAULT)
     if orgs is None:
-        return Result("org_plan", "skip", "Postgres unreachable")
+        return CheckResult("org_plan", CheckStatus.SKIP, "Postgres unreachable")
     if not orgs:
-        return Result("org_plan", "skip", "no orgs yet")
+        return CheckResult("org_plan", CheckStatus.SKIP, "no orgs yet")
     free = [name for name, paid in orgs if not paid]
     if not free:
-        return Result("org_plan", "pass", "all paid")
+        return CheckResult("org_plan", CheckStatus.OK, "all paid")
     names = ", ".join(free[:3]) + (f" and {len(free) - 3} more" if len(free) > 3 else "")
     total = f"the first {ORG_LIMIT}" if len(orgs) == ORG_LIMIT else str(len(orgs))
     reason = f"{len(free)} of {total} orgs on the free plan: {names}"
-    return Result("org_plan", "warn", reason, ORG_PLAN_FIX)
+    return CheckResult("org_plan", CheckStatus.WARNING, reason, ORG_PLAN_FIX)
 
 
 def org_plans(dsn: str) -> list[tuple[str, bool]] | None:
@@ -598,7 +591,7 @@ def org_plans(dsn: str) -> list[tuple[str, bool]] | None:
     return [(str(name), bool(paid)) for name, paid in rows]
 
 
-def check_legacy_keys(env: Env) -> Result:
+def check_legacy_keys(env: Env) -> CheckResult:
     found = [
         f"{key} in {name}"
         for name in (ENV, ENV_LOCAL)
@@ -606,11 +599,11 @@ def check_legacy_keys(env: Env) -> Result:
         if any(_shared.disable_reason(key, value) is not None for value in env.files[name].get(key, []))
     ]
     if not found:
-        return Result("legacy_keys", "pass", "none")
-    return Result("legacy_keys", "warn", f"{', '.join(found)}", SETUP_FIX)
+        return CheckResult("legacy_keys", CheckStatus.OK, "none")
+    return CheckResult("legacy_keys", CheckStatus.WARNING, f"{', '.join(found)}", SETUP_FIX)
 
 
-def check_ngrok(env: Env) -> Result:
+def check_ngrok(env: Env) -> CheckResult:
     found = [
         (key, name)
         for name in (ENV, ENV_LOCAL)
@@ -618,11 +611,11 @@ def check_ngrok(env: Env) -> Result:
         if any(NGROK_MARKER in value for value in values)
     ]
     if not found:
-        return Result("ngrok", "pass", "none")
+        return CheckResult("ngrok", CheckStatus.OK, "none")
     listed = ", ".join(f"{key} in {name}" for key, name in found)
     manual = sorted({key for key, _ in found if key not in FUNNEL_KEYS})
     fix = f"replace {', '.join(manual)}" if manual else SETUP_FIX
-    return Result("ngrok", "warn", f"{listed}", fix)
+    return CheckResult("ngrok", CheckStatus.WARNING, f"{listed}", fix)
 
 
 def _run(
@@ -663,19 +656,23 @@ def _duration(left: timedelta) -> str:
     return f"{hours}h {seconds // 60}m"
 
 
-def _fixes(results: list[Result]) -> list[str]:
+def _fixes(results: list[CheckResult]) -> list[str]:
     fixes: list[str] = []
     for result in results:
-        if result.status in ("warn", "fail") and result.fix is not None and result.fix not in fixes:
-            fixes.append(result.fix)
+        if (
+            result.status in (CheckStatus.WARNING, CheckStatus.ERROR)
+            and result.remediation
+            and result.remediation not in fixes
+        ):
+            fixes.append(result.remediation)
     return fixes
 
 
-def _print(results: list[Result]) -> None:
+def _print(results: list[CheckResult]) -> None:
     _shared.echo(click.style("Local Tasks on Modal", bold=True))
     width = max(len(result.name) for result in results)
     for result in results:
         mark, color = STYLES[result.status]
         name = click.style(f"{result.name:<{width}}", bold=True)
-        _shared.echo(f"  {click.style(mark, fg=color)} {name}  {result.reason}")
+        _shared.echo(f"  {click.style(mark, fg=color)} {name}  {result.summary}")
     _shared.print_remaining({fix: fix for fix in _fixes(results)})
