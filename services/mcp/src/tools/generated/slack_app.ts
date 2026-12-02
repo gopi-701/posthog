@@ -17,7 +17,7 @@ const slackUserSearch = (): ToolBase<ReturnType<typeof SlackUserSearchSchema>, S
         const projectId = await context.stateManager.getProjectId()
         const result = await context.api.request<Schemas.SlackUserSearchPage>({
             method: 'GET',
-            path: `/api/projects/${encodeURIComponent(String(projectId))}/slack_user/search/`,
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/slack/user/search/`,
             query: {
                 after: params.after,
                 cursor: params.cursor,
@@ -40,7 +40,7 @@ const slackUserThread = (): ToolBase<ReturnType<typeof SlackUserThreadSchema>, S
         const projectId = await context.stateManager.getProjectId()
         const result = await context.api.request<Schemas.SlackUserThread>({
             method: 'GET',
-            path: `/api/projects/${encodeURIComponent(String(projectId))}/slack_user/thread/`,
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/slack/user/thread/`,
             query: {
                 channel_id: params.channel_id,
                 ts: params.ts,

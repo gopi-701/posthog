@@ -16352,7 +16352,7 @@
         "summary": "Search Slack as the person",
         "title": "Search Slack as the person",
         "required_scopes": ["slack_user:read"],
-        "api_operations": ["GET /api/projects/{project_id}/slack_user/search/"],
+        "api_operations": ["GET /api/projects/{project_id}/slack/user/search/"],
         "annotations": {
             "destructiveHint": false,
             "idempotentHint": true,
@@ -16367,7 +16367,7 @@
         "summary": "Read a Slack thread as the person",
         "title": "Read a Slack thread as the person",
         "required_scopes": ["slack_user:read"],
-        "api_operations": ["GET /api/projects/{project_id}/slack_user/thread/"],
+        "api_operations": ["GET /api/projects/{project_id}/slack/user/thread/"],
         "annotations": {
             "destructiveHint": false,
             "idempotentHint": true,

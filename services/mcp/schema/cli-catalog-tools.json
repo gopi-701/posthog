@@ -49258,7 +49258,7 @@
         "uiApp": null,
         "request": {
             "method": "GET",
-            "path": "/api/projects/{project_id}/slack_user/search/",
+            "path": "/api/projects/{project_id}/slack/user/search/",
             "pathParams": [],
             "fallbacks": [],
             "query": [
@@ -49306,7 +49306,7 @@
         "uiApp": null,
         "request": {
             "method": "GET",
-            "path": "/api/projects/{project_id}/slack_user/thread/",
+            "path": "/api/projects/{project_id}/slack/user/thread/",
             "pathParams": [],
             "fallbacks": [],
             "query": [

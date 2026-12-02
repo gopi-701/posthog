@@ -21,7 +21,7 @@ def register_routes(routers: RouterRegistry) -> None:
         ["team_id"],
     )
     routers.projects.register(
-        r"slack_user",
+        r"slack/user",
         SlackUserViewSet,
         "project_slack_user",
         ["team_id"],

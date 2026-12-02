@@ -91,7 +91,7 @@ def daily_focus_run(org_team_user, workspace_integration, link_user):
             )
         client = APIClient()
         client.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")
-        return client, f"/api/projects/{team.id}/slack_user"
+        return client, f"/api/projects/{team.id}/slack/user"
 
     cache.clear()
     return _run

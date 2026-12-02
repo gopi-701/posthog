@@ -7,6 +7,92 @@
  * PostHog API - generated
  * OpenAPI spec version: 1.0.0
  */
+export interface SlackUserContextMessageApi {
+    /**
+     * Slack ID of the person who posted the message.
+     * @nullable
+     */
+    user_id: string | null
+    /** Slack timestamp of the message. */
+    ts: string
+    /** Message text, cut at 2,000 characters. */
+    text: string
+}
+
+export interface SlackUserMessageApi {
+    /** Slack ID of the channel the message is in. */
+    channel_id: string
+    /**
+     * Channel name, without the leading #.
+     * @nullable
+     */
+    channel_name: string | null
+    /**
+     * Slack ID of the person who posted the message.
+     * @nullable
+     */
+    author_user_id: string | null
+    /** Whether an app or a bot posted the message. */
+    author_is_bot: boolean
+    /** Slack timestamp of the message. Give it to slack-user-thread with the channel ID. */
+    ts: string
+    /** Message text, cut at 2,000 characters. */
+    text: string
+    /**
+     * Slack link to the message.
+     * @nullable
+     */
+    permalink: string | null
+    /** Messages just before this one. In a thread, only messages of that thread. Only top results have them. */
+    context_before: SlackUserContextMessageApi[]
+    /** Messages just after this one. In a thread, only messages of that thread. Only top results have them. */
+    context_after: SlackUserContextMessageApi[]
+}
+
+export interface SlackUserSearchPageApi {
+    /** Matching messages, newest first. */
+    messages: SlackUserMessageApi[]
+    /**
+     * Cursor for the next page, or null when there are no more results.
+     * @nullable
+     */
+    next_cursor: string | null
+}
+
+export interface SlackUserReactionApi {
+    /** Emoji name of the reaction, without colons. */
+    name: string
+    /** Slack IDs of people who reacted. Slack can list fewer than count. */
+    user_ids: string[]
+    /** How many people reacted with this emoji. */
+    count: number
+}
+
+export interface SlackUserThreadMessageApi {
+    /**
+     * Slack ID of the person who posted the message.
+     * @nullable
+     */
+    user_id: string | null
+    /** Whether an app or a bot posted the message. */
+    is_bot: boolean
+    /** Slack timestamp of the message. */
+    ts: string
+    /** Message text, cut at 2,000 characters. */
+    text: string
+    /** Emoji reactions on the message. */
+    reactions: SlackUserReactionApi[]
+}
+
+export interface SlackUserThreadApi {
+    /** Slack ID of the channel. */
+    channel_id: string
+    /** The thread's root message and its replies, oldest first. */
+    messages: SlackUserThreadMessageApi[]
+    /** Whether the thread has more replies than the 100 returned. */
+    has_more: boolean
+}
+
 export interface SlackAppReactionChoiceApi {
     /**
      * Slack emoji name, such as eyes or a custom emoji of the workspace. Colons are allowed. Null inherits.
@@ -472,111 +558,6 @@ export interface SlackAppJoinChannelsResultApi {
     results: SlackAppChannelJoinResultApi[]
 }
 
-export interface SlackUserContextMessageApi {
-    /**
-     * Slack ID of the person who posted the message.
-     * @nullable
-     */
-    user_id: string | null
-    /** Slack timestamp of the message. */
-    ts: string
-    /** Message text, cut at 2,000 characters. */
-    text: string
-}
-
-export interface SlackUserMessageApi {
-    /** Slack ID of the channel the message is in. */
-    channel_id: string
-    /**
-     * Channel name, without the leading #.
-     * @nullable
-     */
-    channel_name: string | null
-    /**
-     * Slack ID of the person who posted the message.
-     * @nullable
-     */
-    author_user_id: string | null
-    /** Whether an app or a bot posted the message. */
-    author_is_bot: boolean
-    /** Slack timestamp of the message. Give it to slack-user-thread with the channel ID. */
-    ts: string
-    /** Message text, cut at 2,000 characters. */
-    text: string
-    /**
-     * Slack link to the message.
-     * @nullable
-     */
-    permalink: string | null
-    /** Messages just before this one. In a thread, only messages of that thread. Only top results have them. */
-    context_before: SlackUserContextMessageApi[]
-    /** Messages just after this one. In a thread, only messages of that thread. Only top results have them. */
-    context_after: SlackUserContextMessageApi[]
-}
-
-export interface SlackUserSearchPageApi {
-    /** Matching messages, newest first. */
-    messages: SlackUserMessageApi[]
-    /**
-     * Cursor for the next page, or null when there are no more results.
-     * @nullable
-     */
-    next_cursor: string | null
-}
-
-export interface SlackUserReactionApi {
-    /** Emoji name of the reaction, without colons. */
-    name: string
-    /** Slack IDs of people who reacted. Slack can list fewer than count. */
-    user_ids: string[]
-    /** How many people reacted with this emoji. */
-    count: number
-}
-
-export interface SlackUserThreadMessageApi {
-    /**
-     * Slack ID of the person who posted the message.
-     * @nullable
-     */
-    user_id: string | null
-    /** Whether an app or a bot posted the message. */
-    is_bot: boolean
-    /** Slack timestamp of the message. */
-    ts: string
-    /** Message text, cut at 2,000 characters. */
-    text: string
-    /** Emoji reactions on the message. */
-    reactions: SlackUserReactionApi[]
-}
-
-export interface SlackUserThreadApi {
-    /** Slack ID of the channel. */
-    channel_id: string
-    /** The thread's root message and its replies, oldest first. */
-    messages: SlackUserThreadMessageApi[]
-    /** Whether the thread has more replies than the 100 returned. */
-    has_more: boolean
-}
-
-export type SlackAppWorkspaceSetupRetrieveParams = {
-    /**
-     * Where the Slack install started. slack_page adds the steps for a person who sets up Slack on purpose.
-     *
-     * * `slack_page` - The Slack page in PostHog
-     * * `other` - Another place, such as a channel picker
-     * @minLength 1
-     */
-    entry?: SlackAppWorkspaceSetupRetrieveEntry
-}
-
-export type SlackAppWorkspaceSetupRetrieveEntry =
-    (typeof SlackAppWorkspaceSetupRetrieveEntry)[keyof typeof SlackAppWorkspaceSetupRetrieveEntry]
-
-export const SlackAppWorkspaceSetupRetrieveEntry = {
-    SlackPage: 'slack_page',
-    Other: 'other',
-} as const
-
 export type SlackUserSearchParams = {
     /**
      * Unix timestamp in seconds. Only messages posted after this time are returned.
@@ -613,3 +594,22 @@ export type SlackUserThreadParams = {
      */
     ts: string
 }
+
+export type SlackAppWorkspaceSetupRetrieveParams = {
+    /**
+     * Where the Slack install started. slack_page adds the steps for a person who sets up Slack on purpose.
+     *
+     * * `slack_page` - The Slack page in PostHog
+     * * `other` - Another place, such as a channel picker
+     * @minLength 1
+     */
+    entry?: SlackAppWorkspaceSetupRetrieveEntry
+}
+
+export type SlackAppWorkspaceSetupRetrieveEntry =
+    (typeof SlackAppWorkspaceSetupRetrieveEntry)[keyof typeof SlackAppWorkspaceSetupRetrieveEntry]
+
+export const SlackAppWorkspaceSetupRetrieveEntry = {
+    SlackPage: 'slack_page',
+    Other: 'other',
+} as const

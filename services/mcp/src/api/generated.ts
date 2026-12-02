@@ -159926,25 +159926,6 @@ export namespace Schemas {
     month?: string;
     };
 
-    export type SlackAppWorkspaceSetupRetrieveParams = {
-    /**
-     * Where the Slack install started. slack_page adds the steps for a person who sets up Slack on purpose.
-     *
-     * * `slack_page` - The Slack page in PostHog
-     * * `other` - Another place, such as a channel picker
-     * @minLength 1
-     */
-    entry?: SlackAppWorkspaceSetupRetrieveEntry;
-    };
-
-    export type SlackAppWorkspaceSetupRetrieveEntry = typeof SlackAppWorkspaceSetupRetrieveEntry[keyof typeof SlackAppWorkspaceSetupRetrieveEntry];
-
-
-    export const SlackAppWorkspaceSetupRetrieveEntry = {
-      SlackPage: 'slack_page',
-      Other: 'other',
-    } as const;
-
     export type SlackUserSearchParams = {
     /**
      * Unix timestamp in seconds. Only messages posted after this time are returned.
@@ -159981,6 +159962,25 @@ export namespace Schemas {
      */
     ts: string;
     };
+
+    export type SlackAppWorkspaceSetupRetrieveParams = {
+    /**
+     * Where the Slack install started. slack_page adds the steps for a person who sets up Slack on purpose.
+     *
+     * * `slack_page` - The Slack page in PostHog
+     * * `other` - Another place, such as a channel picker
+     * @minLength 1
+     */
+    entry?: SlackAppWorkspaceSetupRetrieveEntry;
+    };
+
+    export type SlackAppWorkspaceSetupRetrieveEntry = typeof SlackAppWorkspaceSetupRetrieveEntry[keyof typeof SlackAppWorkspaceSetupRetrieveEntry];
+
+
+    export const SlackAppWorkspaceSetupRetrieveEntry = {
+      SlackPage: 'slack_page',
+      Other: 'other',
+    } as const;
 
     export type StreamlitAppsListParams = {
     /**
