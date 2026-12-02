@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import sys
 import json
+import contextlib
 import subprocess
 from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
@@ -31,7 +32,7 @@ from hogli_commands.tasks._shared import (
 )
 
 Status = Literal["pass", "warn", "fail", "skip"]
-ModalVerdict = Literal["accepted", "rejected", "unreachable"]
+ModalVerdict = Literal["accepted", "rejected", "unreachable", "missing"]
 Check = Callable[[], "Result"]
 NamedCheck = tuple[str, Check]
 EnvFiles = Mapping[str, Mapping[str, list[str]]]
@@ -62,7 +63,8 @@ HTTP_TIMEOUT_SECONDS = (2.0, 3.0)
 TOKEN_CHECK_TIMEOUT_SECONDS = 3.0
 TAILSCALE_TIMEOUT_SECONDS = 3.0
 MODAL_TIMEOUT_SECONDS = 8.0
-SSH_TIMEOUT_SECONDS = 4.0
+SSH_TIMEOUT_SECONDS = 15.0
+SSH_CONNECT_TIMEOUT_SECONDS = 10
 PS_TIMEOUT_SECONDS = 3.0
 DB_CONNECT_TIMEOUT_SECONDS = 3
 BUDGET_WARN_USD = 2.0
@@ -71,12 +73,16 @@ ORG_LIMIT = 50
 DATABASE_URL_DEFAULT = "postgres://posthog:posthog@127.0.0.1:5432/posthog"
 BOX_FILE_MARKER = "### hogli-tasks-doctor "
 MODAL_REJECTED_EXIT_CODE = 3
+MODAL_MISSING_EXIT_CODE = 4
 
 MODAL_VERIFY_SCRIPT = f"""
 import os, sys
-from modal.client import Client
-from modal.config import config
-from modal.exception import AuthError
+try:
+    from modal.client import Client
+    from modal.config import config
+    from modal.exception import AuthError
+except ImportError:
+    sys.exit({MODAL_MISSING_EXIT_CODE})
 try:
     Client.verify(config["server_url"], (os.environ["MODAL_TOKEN_ID"], os.environ["MODAL_TOKEN_SECRET"]))
 except AuthError:
@@ -184,8 +190,9 @@ def tasks_doctor(as_json: bool, devbox_name: str | None) -> None:
 
 def _resolve_devbox(target: str) -> str:
     try:
-        return _shared.resolve_devbox(target)
-    except (OSError, click.ClickException):
+        with contextlib.redirect_stdout(sys.stderr):
+            return _shared.resolve_devbox(target)
+    except (OSError, click.ClickException, SystemExit):
         return target
 
 
@@ -314,6 +321,10 @@ def check_modal(env: Env) -> Result:
         return Result("modal", "pass", f"Modal accepts token {masked}")
     if verdict == "rejected":
         return Result("modal", "fail", f"Modal rejects token {masked}", MODAL_FIX)
+    if verdict == "missing":
+        return Result(
+            "modal", "warn", "the modal package is not installed in hogli's Python, so the token is unchecked"
+        )
     return Result("modal", "warn", "could not reach Modal to check the token")
 
 
@@ -329,6 +340,8 @@ def modal_verify(token_id: str, secret: str) -> ModalVerdict:
         return "accepted"
     if completed.returncode == MODAL_REJECTED_EXIT_CODE:
         return "rejected"
+    if completed.returncode == MODAL_MISSING_EXIT_CODE:
+        return "missing"
     return "unreachable"
 
 
@@ -480,7 +493,15 @@ def _box_texts(devbox_name: str) -> dict[str, str] | None:
         f"for f in {ENV} {ENV_LOCAL}; do echo '{BOX_FILE_MARKER}'$f; cat $f 2>/dev/null; echo; done"
     )
     completed = _run(
-        ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=3", coder._ssh_host_alias(devbox_name), script],
+        [
+            "ssh",
+            "-o",
+            "BatchMode=yes",
+            "-o",
+            f"ConnectTimeout={SSH_CONNECT_TIMEOUT_SECONDS}",
+            coder._ssh_host_alias(devbox_name),
+            script,
+        ],
         timeout_seconds=SSH_TIMEOUT_SECONDS,
     )
     if completed is None or completed.returncode != 0:
@@ -534,8 +555,10 @@ def funnel_allowed() -> set[str] | None:
         status = json.loads(completed.stdout or "{}")
     except json.JSONDecodeError:
         return None
-    allow = status.get("AllowFunnel") if isinstance(status, dict) else None
-    return {host_port for host_port, on in (allow or {}).items() if on}
+    if not isinstance(status, dict):
+        return set()
+    configs = [status, *(status.get("Foreground") or {}).values()]
+    return {host_port for config in configs for host_port, on in (config.get("AllowFunnel") or {}).items() if on}
 
 
 def _tailscale_dns() -> str | None:

@@ -213,6 +213,12 @@ _REFERENCE = "op://General/Modal Development Token/MODAL_TOKEN_SECRET"
         ("dev_token", _token(remaining_usd=0.5), "warn", "hogli tasks:setup --refresh-token"),
         ("dev_token", _token(expires_at=None), "fail", "hogli tasks:setup --refresh-token"),
         ("dev_token", _attr("token", click.ClickException(f"refused: {_TOKEN}")), "warn", None),
+        (
+            "dev_token",
+            _attr("token", _shared.gateway.GatewayRefusal("refused (404)", 404)),
+            "fail",
+            "hogli tasks:setup --refresh-token",
+        ),
         ("dev_token", _token(remaining_usd="unlimited"), "pass", None),
         ("dev_token", _set(SANDBOX_AI_GATEWAY_DEV_TOKEN="op://General/Gateway/token"), "skip", None),
         ("funnel_api", _set(), "pass", None),
@@ -311,9 +317,13 @@ def test_devbox_from_laptop_reads_the_box_env_and_skips_local_processes(stack: S
     assert stack.dsns == []
 
 
-def test_devbox_name_is_kept_when_coder_cannot_resolve_it(stack: Stack, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("error", [FileNotFoundError("coder"), SystemExit(1)])
+def test_devbox_name_is_kept_when_coder_cannot_resolve_it(
+    stack: Stack, monkeypatch: pytest.MonkeyPatch, error: BaseException
+) -> None:
     def unresolvable(target: str) -> str:
-        raise FileNotFoundError("coder")
+        click.echo("Could not determine your Coder username")
+        raise error
 
     monkeypatch.setattr(_shared, "resolve_devbox", unresolvable)
     stack.box = None
@@ -426,7 +436,27 @@ def test_worker_environ_splits_proc_entries(monkeypatch: pytest.MonkeyPatch) -> 
     assert doctor.worker_environ(4242) == {"SANDBOX_PROVIDER": "MODAL_DOCKER", "EMPTY": ""}
 
 
-@pytest.mark.parametrize("returncode,verdict", [(0, "accepted"), (3, "rejected"), (1, "unreachable")])
+@pytest.mark.parametrize(
+    "status,allowed",
+    [
+        ({"AllowFunnel": {f"{_DNS}:443": True, f"{_DNS}:8443": False}}, {f"{_DNS}:443"}),
+        ({"Foreground": {"session": {"AllowFunnel": {f"{_DNS}:10000": True}}}}, {f"{_DNS}:10000"}),
+    ],
+)
+def test_funnel_allowed_reads_background_and_foreground_funnels(
+    monkeypatch: pytest.MonkeyPatch, status: dict[str, Any], allowed: set[str]
+) -> None:
+    monkeypatch.setattr(doctor.coder, "tailscale_cli", lambda: ("/bin/tailscale", None))
+    monkeypatch.setattr(
+        doctor.subprocess,
+        "run",
+        lambda command, **kwargs: doctor.subprocess.CompletedProcess(command, 0, json.dumps(status), ""),
+    )
+
+    assert doctor.funnel_allowed() == allowed
+
+
+@pytest.mark.parametrize("returncode,verdict", [(0, "accepted"), (3, "rejected"), (4, "missing"), (1, "unreachable")])
 def test_modal_verify_passes_credentials_through_env(
     monkeypatch: pytest.MonkeyPatch, returncode: int, verdict: str
 ) -> None:

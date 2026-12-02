@@ -34,6 +34,12 @@ _ALLOWED_HOSTS = ("https://us.posthog.com", "https://eu.posthog.com")
 _LOCAL_HOSTNAMES = ("localhost", "127.0.0.1")
 
 
+class GatewayRefusal(click.ClickException):
+    def __init__(self, message: str, status_code: int) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+
+
 @click.command(name="gateway:token", help="Get a short-lived AI gateway token after you approve it in your browser.")
 @click.option(
     "--host",
@@ -216,5 +222,7 @@ def _post(
         body = None
     if response.status_code != expected or not isinstance(body, dict):
         detail = body.get("detail") if isinstance(body, dict) else None
-        raise click.ClickException(f"{host} refused the {action} ({response.status_code}): {detail or response.text}")
+        raise GatewayRefusal(
+            f"{host} refused the {action} ({response.status_code}): {detail or response.text}", response.status_code
+        )
     return body
