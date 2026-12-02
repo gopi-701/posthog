@@ -1460,7 +1460,7 @@ _REALTIME_EDIT_REFUSAL_REASONS: dict[str, str] = {
 }
 
 
-_BACKFILL_REFUSAL_MESSAGES: dict[str, str] = {
+_BACKFILL_REFUSAL_MESSAGES: dict[CohortRealtimeUnavailableReason | None, str] = {
     CohortRealtimeUnavailableReason.UNSUPPORTED_TIME_RANGE: (
         "Realtime is on for this cohort, and one of its event criteria uses a time range realtime cohorts "
         "don't support. Use a range of whole days back from today, such as the last 7 days, or turn realtime "
@@ -1475,11 +1475,7 @@ _BACKFILL_REFUSAL_MESSAGES: dict[str, str] = {
 
 
 def _backfill_refusal_message(reason: CohortRealtimeUnavailableReason | None) -> str:
-    return (
-        _BACKFILL_REFUSAL_MESSAGES.get(reason, REALTIME_CRITERIA_UNSUPPORTED_MESSAGE)
-        if reason
-        else REALTIME_CRITERIA_UNSUPPORTED_MESSAGE
-    )
+    return _BACKFILL_REFUSAL_MESSAGES.get(reason, REALTIME_CRITERIA_UNSUPPORTED_MESSAGE)
 
 
 def _typed_off_realtime_message(reason: CohortRealtimeUnavailableReason | None) -> str:
