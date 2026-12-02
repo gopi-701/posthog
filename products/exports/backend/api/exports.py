@@ -1,7 +1,7 @@
 import asyncio
 from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any, Literal
 
 from django.conf import settings
@@ -12,7 +12,8 @@ from django.utils.timezone import now
 import structlog
 import posthoganalytics
 from asgiref.sync import async_to_sync
-from drf_spectacular.utils import extend_schema
+from drf_spectacular.types import OpenApiTypes
+from drf_spectacular.utils import OpenApiResponse, extend_schema
 from rest_framework import mixins, serializers, viewsets
 from rest_framework.exceptions import NotFound, PermissionDenied, ValidationError
 from rest_framework.request import Request
@@ -28,7 +29,7 @@ from posthog.helpers.impersonation import is_impersonated
 from posthog.models import Team, User
 from posthog.models.activity_logging.activity_log import Change, Detail, log_activity
 from posthog.models.organization import Organization
-from posthog.permissions import APIScopePermission
+from posthog.permissions import AccessControlPermission, APIScopePermission, scopes_caller_lacks
 from posthog.rate_limit import ExportCreateBurstRateThrottle, ExportCreateSustainedRateThrottle
 from posthog.settings.temporal import TEMPORAL_WORKFLOW_MAX_ATTEMPTS
 from posthog.slo.types import SloArea, SloConfig, SloOperation
@@ -40,6 +41,7 @@ from posthog.temporal.session_replay.rasterize_recording.types import (
     RasterizeRecordingInputs,
 )
 
+from products.access_control.backend.facade.user_access_control import AccessControlLevel
 from products.access_control.backend.presentation.access_control import (
     AccessControlViewSetMixin,
     UserAccessControlSerializerMixin,
@@ -47,15 +49,20 @@ from products.access_control.backend.presentation.access_control import (
 from products.exports.backend.asset_access import can_user_view_exported_asset, can_view_logs, is_logs_query
 from products.exports.backend.facade.exporters import get_export_content_path, is_product_export
 from products.exports.backend.models.exported_asset import (
+    MAX_AGE_CONTENT,
     ExportedAsset,
     get_content_response,
     is_valid_session_recording_id,
+    read_content,
 )
 from products.exports.backend.source_authentication import (
     get_export_source_authentication,
+    is_saved_target_image,
     required_scopes_for_export_target,
+    saved_target_read_scope,
 )
 from products.exports.backend.stuck_exports import STUCK_EXPORT_MESSAGE, is_stuck_export
+from products.exports.backend.tasks.image_size import CropOutsideImageError, crop_png_band
 from products.exports.backend.url_security import is_heatmap_url_allowed
 from products.product_analytics.backend.facade.models import Insight
 
@@ -74,6 +81,11 @@ def get_full_video_exports_limit_for_organization(organization: Organization | N
 
 
 logger = structlog.get_logger(__name__)
+
+IMAGE_WIDTH_HEADER = "X-PostHog-Image-Width"
+IMAGE_HEIGHT_HEADER = "X-PostHog-Image-Height"
+MIN_CROP_HEIGHT = 100
+MAX_CROP_HEIGHT = 5000
 
 # An API caller waits on its export so that the response can carry the content. The wait stays
 # well under the web request timeout, and each team can hold only a few waiting requests, so a
@@ -157,6 +169,11 @@ class ExportedAssetSerializer(UserAccessControlSerializerMixin, serializers.Mode
             "user_access_level",
         ]
         read_only_fields = ["id", "created_at", "has_content", "filename", "expires_after", "exception"]
+        extra_kwargs = {
+            "expires_after": {
+                "help_text": "When the export expires. Expired exports no longer appear in the API, and their content is deleted."
+            },
+        }
 
     def to_representation(self, instance):
         """Override to show stuck exports as having an exception.
@@ -590,6 +607,80 @@ class ExportedAssetCreateSerializer(ExportedAssetSerializer):
         ],
         help_text="File format to generate. Dataset JSONL exports use the dataset export endpoint.",
     )
+    expires_after = serializers.DateTimeField(
+        required=False,
+        help_text="When the export expires, as an ISO 8601 datetime. Use it to delete a short-lived export sooner "
+        "than the default. Must be in the future and no later than the default expiry for the format: 7 days for "
+        "CSV and XLSX, 30 days for video, and 180 days for other formats. Rounded up to the next UTC midnight. "
+        "Omit it to use the default.",
+    )
+
+    def validate(self, data: dict) -> dict:
+        data = super().validate(data)
+        expires_after = data.get("expires_after")
+        if expires_after is not None:
+            data["expires_after"] = self._validate_expires_after(expires_after, data["export_format"])
+        return data
+
+    @staticmethod
+    def _validate_expires_after(expires_after: datetime, export_format: str) -> datetime:
+        current_time = now()
+        if expires_after <= current_time:
+            raise ValidationError({"expires_after": ["expires_after must be in the future."]})
+        if expires_after > current_time + ExportedAsset.get_expiry_delta(export_format):
+            raise ValidationError(
+                {"expires_after": ["expires_after can't be later than the default expiry for this export format."]}
+            )
+        return ExportedAsset.round_up_expiry(expires_after)
+
+
+class ExportContentQuerySerializer(serializers.Serializer):
+    download = serializers.CharField(
+        required=False,
+        allow_blank=True,
+        help_text="Set to `true` to serve the file as an attachment download.",
+    )
+    direct = serializers.CharField(
+        required=False,
+        allow_blank=True,
+        help_text="Set to `true` to serve a PNG export's bytes from PostHog instead of redirecting to a presigned "
+        "object storage URL. Other formats ignore it.",
+    )
+    crop_top = serializers.IntegerField(
+        required=False,
+        min_value=0,
+        help_text="First pixel row of a horizontal band to return from a PNG export. Must be less than the image "
+        "height. Requires crop_height. The response is always the PNG bytes, and its X-PostHog-Image-Width and "
+        "X-PostHog-Image-Height headers give the size of the full image.",
+    )
+    crop_height = serializers.IntegerField(
+        required=False,
+        min_value=MIN_CROP_HEIGHT,
+        max_value=MAX_CROP_HEIGHT,
+        help_text=f"Height in pixels of the band to return, from {MIN_CROP_HEIGHT} to {MAX_CROP_HEIGHT}. "
+        "A band that runs past the bottom of the image ends at the bottom. Requires crop_top.",
+    )
+
+    def validate(self, data: dict) -> dict:
+        if ("crop_top" in data) != ("crop_height" in data):
+            raise ValidationError("crop_top and crop_height must be given together.")
+        return data
+
+
+def get_png_band_response(asset: ExportedAsset, top: int, height: int) -> HttpResponse:
+    if asset.export_format != ExportedAsset.ExportFormat.PNG:
+        raise ValidationError({"crop_top": ["Cropping is only supported for PNG exports."]})
+    try:
+        band = crop_png_band(bytes(read_content(asset)), top=top, height=height)
+    except CropOutsideImageError as e:
+        raise ValidationError({"crop_top": [f"crop_top must be less than the image height of {e.image_height}."]})
+
+    response = HttpResponse(band.content, content_type=ExportedAsset.ExportFormat.PNG)
+    response[IMAGE_WIDTH_HEADER] = str(band.full_width)
+    response[IMAGE_HEIGHT_HEADER] = str(band.full_height)
+    if not settings.DEBUG:
+        response["Cache-Control"] = f"max-age={MAX_AGE_CONTENT}"
+    return response
 
 
 class ExportSourceScopePermission(APIScopePermission):
@@ -606,6 +697,21 @@ class ExportSourceScopePermission(APIScopePermission):
         return super().has_permission(request, view)
 
 
+class ExportCreateAccessPermission(AccessControlPermission):
+    # AccessControlPermission reads the access level from the request's scopes, and a dashboard or
+    # insight image needs only a read scope, which maps to viewer. Creating any export needs editor.
+    def has_permission(self, request: Request, view: object) -> bool:
+        if getattr(view, "action", None) != "create":
+            return True
+        return super().has_permission(request, view)
+
+    def has_object_permission(self, request: Request, view: object, obj: object) -> bool:
+        return True
+
+    def _get_required_access_level(self, request: Request, view: object) -> AccessControlLevel:
+        return "editor"
+
+
 @extend_schema(extensions={"x-product": "core"})
 class ExportedAssetViewSet(
     TeamAndOrgViewSetMixin,
@@ -619,9 +725,13 @@ class ExportedAssetViewSet(
     # Both FKs are read on every retrieve to authorize the asset, so fetch them with it.
     queryset = ExportedAsset.objects.select_related("dashboard", "insight").order_by("-created_at")
     serializer_class = ExportedAssetSerializer
-    permission_classes = [ExportSourceScopePermission]
+    permission_classes = [ExportSourceScopePermission, ExportCreateAccessPermission]
+
+    request_dependent_scope_actions = frozenset({"create", "retrieve", "content"})
 
     def dangerously_get_required_scopes(self, request: Request, view) -> list[str] | None:
+        if self.action in ("retrieve", "content"):
+            return self._required_scopes_for_stored_asset(request)
         if self.action != "create":
             return None
         context_field = ExportedAssetCreateSerializer(context=self.get_serializer_context()).fields["export_context"]
@@ -629,10 +739,42 @@ class ExportedAssetViewSet(
         if export_context is not serializers.empty:
             export_context = context_field.run_validation(export_context)
         return required_scopes_for_export_target(
+            export_format=request.data.get("export_format") if isinstance(request.data, dict) else None,
             insight_id=request.data.get("insight") if isinstance(request.data, dict) else None,
             dashboard_id=request.data.get("dashboard") if isinstance(request.data, dict) else None,
-            export_context=export_context if isinstance(export_context, dict) else None,
+            export_context=None if export_context is serializers.empty else export_context,
         )
+
+    def _required_scopes_for_stored_asset(self, request: Request) -> list[str]:
+        cached: list[str] | None = getattr(self, "_stored_asset_required_scopes", None)
+        if cached is not None:
+            return cached
+        scopes = ["export:read"]
+        pk = str(getattr(self, "kwargs", {}).get("pk", ""))
+        user = getattr(request, "user", None)
+        if pk.isdigit() and user is not None and user.is_authenticated:
+            # Only the creator can read a dashboard or insight export, so other users' assets keep the
+            # default scope, and the scope error does not reveal what another user's asset holds.
+            asset = (
+                ExportedAsset.objects.filter(team_id=self.team_id, pk=int(pk), created_by_id=user.pk)
+                .only("export_format", "insight_id", "dashboard_id", "export_context")
+                .first()
+            )
+            if (
+                asset is not None
+                and is_saved_target_image(
+                    export_format=asset.export_format,
+                    insight_id=asset.insight_id,
+                    dashboard_id=asset.dashboard_id,
+                    export_context=asset.export_context,
+                )
+                and scopes_caller_lacks(request, scopes)
+            ):
+                # export:read or the target's read scope can read this asset. APIScopePermission requires every
+                # scope in the list, so the list names the target scope only when the caller lacks export:read.
+                scopes = [saved_target_read_scope(insight_id=asset.insight_id)]
+        self._stored_asset_required_scopes = scopes
+        return scopes
 
     def get_serializer_class(self) -> type[serializers.BaseSerializer]:
         return ExportedAssetCreateSerializer if self.action == "create" else ExportedAssetSerializer
@@ -683,10 +825,28 @@ class ExportedAssetViewSet(
         return instance
 
     # TODO: This should be removed as it is only used by frontend exporter and can instead use the api/sharing.py endpoint
-    @action(methods=["GET"], detail=True, required_scopes=["export:read"])
+    @extend_schema(
+        parameters=[ExportContentQuerySerializer],
+        responses={
+            200: OpenApiResponse(
+                response=OpenApiTypes.BINARY,
+                description="The export file, or the requested band of a PNG export. Without crop or direct, a file "
+                "in object storage redirects to a presigned URL instead.",
+            ),
+            400: OpenApiResponse(description="The query parameters are invalid for this export."),
+        },
+    )
+    @action(methods=["GET"], detail=True)
     def content(self, request: Request, *args: Any, **kwargs: Any) -> HttpResponse:
+        params = ExportContentQuerySerializer(data=request.query_params)
+        params.is_valid(raise_exception=True)
+        crop_top: int | None = params.validated_data.get("crop_top")
+        crop_height: int | None = params.validated_data.get("crop_height")
+
         instance = self.get_object()
         if is_product_export(export_format=instance.export_format, kind=instance.export_kind):
+            if crop_top is not None:
+                raise ValidationError({"crop_top": ["Cropping isn't supported for this export."]})
             owner_path = get_export_content_path(
                 export_format=instance.export_format,
                 kind=instance.export_kind,
@@ -698,8 +858,10 @@ class ExportedAssetViewSet(
                 raise NotFound()
             query = request.META.get("QUERY_STRING")
             return HttpResponseRedirect(f"{owner_path}?{query}" if query else owner_path)
+        if crop_top is not None and crop_height is not None:
+            return get_png_band_response(instance, top=crop_top, height=crop_height)
         return get_content_response(
             instance,
-            download=request.query_params.get("download") == "true",
-            direct=request.query_params.get("direct") == "true",
+            download=params.validated_data.get("download") == "true",
+            direct=params.validated_data.get("direct") == "true",
         )

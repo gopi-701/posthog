@@ -1,3 +1,4 @@
+import io
 import json
 import asyncio
 from contextlib import nullcontext
@@ -18,6 +19,7 @@ import requests.exceptions
 from boto3 import resource
 from botocore.client import Config
 from parameterized import parameterized
+from PIL import Image
 from prometheus_client import CollectorRegistry, Counter
 from rest_framework import status
 
@@ -77,6 +79,14 @@ def get_counter_value(counter: Counter, labels: dict) -> float:
     return value_container.get() if value_container else 0.0
 
 
+def _two_color_png(width: int, height: int) -> bytes:
+    image = Image.new("RGB", (width, height), (255, 0, 0))
+    image.paste((0, 0, 255), (0, height // 2, width, height))
+    output = io.BytesIO()
+    image.save(output, format="PNG")
+    return output.getvalue()
+
+
 class TestExports(APIBaseTest):
     exported_asset: ExportedAsset
     dashboard: Dashboard
@@ -97,6 +107,7 @@ class TestExports(APIBaseTest):
 
     def test_heatmap_export_requires_heatmap_scope(self) -> None:
         assert required_scopes_for_export_target(
+            export_format=ExportedAsset.ExportFormat.PNG,
             insight_id=None,
             dashboard_id=None,
             export_context={"heatmap_url": "https://example.com/page"},
@@ -306,25 +317,51 @@ class TestExports(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("insight_missing_scope", "insight", ["export:write"], status.HTTP_403_FORBIDDEN),
-            (
-                "insight_read_scope",
-                "insight",
-                ["export:write", "insight:read"],
-                status.HTTP_201_CREATED,
-            ),
-            ("dashboard_missing_scope", "dashboard", ["export:write"], status.HTTP_403_FORBIDDEN),
+            ("insight_missing_scope", "insight", ["export:write"], None, None, status.HTTP_403_FORBIDDEN),
+            ("insight_read_scope", "insight", ["export:write", "insight:read"], None, None, status.HTTP_201_CREATED),
+            ("insight_image_insight_read_only", "insight", ["insight:read"], None, None, status.HTTP_201_CREATED),
+            ("insight_image_dashboard_read_only", "insight", ["dashboard:read"], None, None, status.HTTP_403_FORBIDDEN),
+            ("dashboard_missing_scope", "dashboard", ["export:write"], None, None, status.HTTP_403_FORBIDDEN),
             (
                 "dashboard_read_scope",
                 "dashboard",
                 ["export:write", "dashboard:read"],
+                None,
+                None,
                 status.HTTP_201_CREATED,
             ),
-            ("recording_missing_scope", "recording", ["export:write"], status.HTTP_403_FORBIDDEN),
+            (
+                "dashboard_image_dashboard_read_only",
+                "dashboard",
+                ["dashboard:read"],
+                None,
+                {"image_size": {"width": 1568}},
+                status.HTTP_201_CREATED,
+            ),
+            ("dashboard_image_insight_read_only", "dashboard", ["insight:read"], None, None, status.HTTP_403_FORBIDDEN),
+            (
+                "dashboard_csv_dashboard_read_only",
+                "dashboard",
+                ["dashboard:read"],
+                ExportedAsset.ExportFormat.CSV,
+                None,
+                status.HTTP_403_FORBIDDEN,
+            ),
+            (
+                "dashboard_image_with_source_dashboard_read_only",
+                "dashboard",
+                ["dashboard:read"],
+                None,
+                {"source": HOGQL_EXPORT_SOURCE},
+                status.HTTP_403_FORBIDDEN,
+            ),
+            ("recording_missing_scope", "recording", ["export:write"], None, None, status.HTTP_403_FORBIDDEN),
             (
                 "recording_read_scope",
                 "recording",
                 ["export:write", "session_recording:read"],
+                None,
+                None,
                 status.HTTP_201_CREATED,
             ),
         ]
@@ -335,6 +372,8 @@ class TestExports(APIBaseTest):
         _name: str,
         target: Literal["insight", "dashboard", "recording"],
         scopes: list[str],
+        export_format: str | None,
+        export_context: dict | None,
         expected_status: int,
         mock_exporter_task,
     ) -> None:
@@ -346,17 +385,20 @@ class TestExports(APIBaseTest):
             scopes=scopes,
             scoped_teams=[self.team.id],
         )
-        payload: dict[str, object] = {"export_format": ExportedAsset.ExportFormat.PNG}
+        payload: dict[str, object] = {"export_format": export_format or ExportedAsset.ExportFormat.PNG}
         if target == "insight":
             payload["insight"] = self.insight.id
         elif target == "dashboard":
             payload["dashboard"] = self.dashboard.id
         else:
             payload["export_context"] = {"session_recording_id": "typed-export-recording"}
+        if export_context is not None:
+            payload["export_context"] = export_context
 
         response = self.client.post(
             f"/api/projects/{self.team.id}/exports/",
             payload,
+            format="json",
             HTTP_AUTHORIZATION=f"Bearer {token}",
         )
 
@@ -365,6 +407,138 @@ class TestExports(APIBaseTest):
             mock_exporter_task.assert_called_once()
         else:
             mock_exporter_task.assert_not_called()
+
+    @parameterized.expand(
+        [
+            (
+                "dashboard_image_dashboard_read",
+                "dashboard",
+                ExportedAsset.ExportFormat.PNG,
+                None,
+                ["dashboard:read"],
+                200,
+            ),
+            (
+                "dashboard_image_dashboard_write",
+                "dashboard",
+                ExportedAsset.ExportFormat.PNG,
+                None,
+                ["dashboard:write"],
+                200,
+            ),
+            ("insight_image_insight_read", "insight", ExportedAsset.ExportFormat.PNG, None, ["insight:read"], 200),
+            ("insight_image_dashboard_read", "insight", ExportedAsset.ExportFormat.PNG, None, ["dashboard:read"], 403),
+            ("dashboard_image_export_read", "dashboard", ExportedAsset.ExportFormat.PNG, None, ["export:read"], 200),
+            ("insight_image_export_write", "insight", ExportedAsset.ExportFormat.PNG, None, ["export:write"], 200),
+            ("dashboard_image_neither_scope", "dashboard", ExportedAsset.ExportFormat.PNG, None, ["query:read"], 403),
+            (
+                "dashboard_csv_dashboard_read",
+                "dashboard",
+                ExportedAsset.ExportFormat.CSV,
+                None,
+                ["dashboard:read"],
+                403,
+            ),
+            ("dashboard_csv_export_read", "dashboard", ExportedAsset.ExportFormat.CSV, None, ["export:read"], 200),
+            (
+                "dashboard_image_with_source_dashboard_read",
+                "dashboard",
+                ExportedAsset.ExportFormat.PNG,
+                {"source": HOGQL_EXPORT_SOURCE},
+                ["dashboard:read"],
+                403,
+            ),
+        ]
+    )
+    def test_reading_an_export_requires_its_target_read_scope(
+        self,
+        _name: str,
+        target: Literal["insight", "dashboard"],
+        export_format: str,
+        export_context: dict | None,
+        scopes: list[str],
+        expected_status: int,
+    ) -> None:
+        content = _two_color_png(4, 4)
+        asset = ExportedAsset.objects.create(
+            team=self.team,
+            created_by=self.user,
+            export_format=export_format,
+            export_context=export_context,
+            content=content,
+            **({"insight": self.insight} if target == "insight" else {"dashboard": self.dashboard}),
+        )
+        token = generate_random_token_personal()
+        PersonalAPIKey.objects.create(
+            user=self.user,
+            label="export read key",
+            secure_value=hash_key_value(token),
+            scopes=scopes,
+            scoped_teams=[self.team.id],
+        )
+        headers = {"HTTP_AUTHORIZATION": f"Bearer {token}"}
+
+        retrieve = self.client.get(f"/api/projects/{self.team.id}/exports/{asset.id}/", **headers)
+        fetched = self.client.get(f"/api/projects/{self.team.id}/exports/{asset.id}/content/?direct=true", **headers)
+
+        assert retrieve.status_code == expected_status
+        assert fetched.status_code == expected_status
+        if expected_status == 200:
+            assert retrieve.json()["has_content"] is True
+            assert fetched.content == content
+
+    @parameterized.expand([("dashboard_read", ["dashboard:read"], 403), ("export_read", ["export:read"], 200)])
+    def test_listing_exports_requires_export_read(self, _name: str, scopes: list[str], expected_status: int) -> None:
+        token = generate_random_token_personal()
+        PersonalAPIKey.objects.create(
+            user=self.user,
+            label="export list key",
+            secure_value=hash_key_value(token),
+            scopes=scopes,
+            scoped_teams=[self.team.id],
+        )
+
+        response = self.client.get(f"/api/projects/{self.team.id}/exports/", HTTP_AUTHORIZATION=f"Bearer {token}")
+
+        assert response.status_code == expected_status
+
+    @parameterized.expand(
+        [
+            ("export_viewer_session", "viewer", None, status.HTTP_403_FORBIDDEN),
+            ("export_viewer_dashboard_read_key", "viewer", ["dashboard:read"], status.HTTP_403_FORBIDDEN),
+            ("export_editor_dashboard_read_key", "editor", ["dashboard:read"], status.HTTP_201_CREATED),
+        ]
+    )
+    @patch("products.exports.backend.api.exports.ExportedAssetSerializer._start_export_workflow")
+    def test_creating_a_dashboard_image_requires_export_editor_access(
+        self, _name: str, export_access_level: str, scopes: list[str] | None, expected_status: int, _mock_exporter_task
+    ) -> None:
+        self.organization.available_product_features = [{"key": "access_control", "name": "Access control"}]
+        self.organization.save()
+        AccessControl.objects.create(resource="export", team=self.team, access_level=export_access_level)
+        member = User.objects.create_and_join(self.organization, "export-image-member@example.com", "password")
+        headers: dict[str, Any] = {}
+        if scopes is None:
+            self.client.force_login(member)
+        else:
+            token = generate_random_token_personal()
+            PersonalAPIKey.objects.create(
+                user=member,
+                label="dashboard image key",
+                secure_value=hash_key_value(token),
+                scopes=scopes,
+                scoped_teams=[self.team.id],
+            )
+            headers["HTTP_AUTHORIZATION"] = f"Bearer {token}"
+
+        response = self.client.post(
+            f"/api/projects/{self.team.id}/exports/",
+            {"export_format": ExportedAsset.ExportFormat.PNG, "dashboard": self.dashboard.id},
+            format="json",
+            **headers,
+        )
+
+        assert response.status_code == expected_status
 
     @parameterized.expand([("automatic", None), ("custom", {"image_size": {"width": 1200, "height": 630}})])
     @patch("products.exports.backend.api.exports.ExportedAssetSerializer._start_export_workflow")
@@ -401,45 +575,42 @@ class TestExports(APIBaseTest):
         mock_exporter_task.assert_called_once()
         assert mock_exporter_task.call_args[0][0].id == data["id"]
 
+    @parameterized.expand(
+        [
+            ("an hour ahead", "image/png", timedelta(hours=1), 201, "2021-08-26T00:00:00Z"),
+            ("the default for its format", "text/csv", timedelta(days=7), 201, "2021-09-02T00:00:00Z"),
+            ("in the past", "image/png", timedelta(minutes=-1), 400, None),
+            ("past the default for its format", "text/csv", timedelta(days=7, minutes=1), 400, None),
+        ]
+    )
     @patch("products.exports.backend.api.exports.ExportedAssetSerializer._start_export_workflow")
-    def test_can_create_export_with_ttl(self, mock_exporter_task) -> None:
-        one_week_from_now = datetime.now() + timedelta(weeks=1)
+    @time_machine.travel("2021-08-25T22:09:14Z", tick=False)
+    def test_create_with_expires_after(
+        self,
+        _name: str,
+        export_format: str,
+        offset: timedelta,
+        expected_status: int,
+        expected_expiry: str | None,
+        mock_exporter_task,
+    ) -> None:
         response = self.client.post(
             f"/api/projects/{self.team.id}/exports",
             {
-                "export_format": "image/png",
+                "export_format": export_format,
                 "dashboard": self.dashboard.id,
-                "expires_after": one_week_from_now.isoformat(),
+                "expires_after": (now() + offset).isoformat(),
             },
         )
-        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
-        data = response.json()
 
-        # Expiry is determined by format (PNG = 180 days), not the provided value
-        expected_expiry = (
-            (now() + timedelta(days=180) + timedelta(days=1))
-            .replace(hour=0, minute=0, second=0, microsecond=0)
-            .isoformat()
-            .replace("+00:00", "Z")
-        )
-
-        created_date = datetime.fromisoformat(data["created_at"]).strftime("%Y-%m-%d-%H%M%S")
-        assert data == {
-            "id": data["id"],
-            "created_at": data["created_at"],
-            "dashboard": self.dashboard.id,
-            "exception": None,
-            "export_format": "image/png",
-            "filename": f"export-example-dashboard-{created_date}.png",
-            "has_content": False,
-            "insight": None,
-            "export_context": None,
-            "expires_after": expected_expiry,
-            "user_access_level": "manager",
-        }
-
-        mock_exporter_task.assert_called_once()
-        assert mock_exporter_task.call_args[0][0].id == data["id"]
+        assert response.status_code == expected_status, response.json()
+        if expected_status == status.HTTP_201_CREATED:
+            assert response.json()["expires_after"] == expected_expiry
+            stored = ExportedAsset.objects.get(pk=response.json()["id"])
+            assert stored.expires_after == datetime.fromisoformat(expected_expiry)
+        else:
+            assert response.json()["attr"] == "expires_after"
+            mock_exporter_task.assert_not_called()
 
     @patch("products.exports.backend.api.exports.ExportedAssetSerializer._start_export_workflow")
     def test_accepts_legacy_insight_api_path_export(self, mock_exporter_task) -> None:
@@ -949,12 +1120,13 @@ class TestExports(APIBaseTest):
 
     @parameterized.expand(
         [
-            ("an owner path", "/api/owner/content", 302, "/api/owner/content?download=true"),
-            ("no owner path", None, 404, None),
+            ("an owner path", "/api/owner/content", "download=true", 302, "/api/owner/content?download=true"),
+            ("no owner path", None, "download=true", 404, None),
+            ("a crop", "/api/owner/content", "crop_top=0&crop_height=100", 400, None),
         ]
     )
     def test_registered_exports_are_hidden_and_their_content_goes_to_the_owner(
-        self, _name: str, owner_path: str | None, content_status: int, location: str | None
+        self, _name: str, owner_path: str | None, query: str, content_status: int, location: str | None
     ) -> None:
         with patch.dict(export_handlers._export_format_handlers):
             export_handlers.register_export_format_handler(
@@ -972,10 +1144,87 @@ class TestExports(APIBaseTest):
             )
 
             retrieve = self.client.get(f"/api/projects/{self.team.id}/exports/{asset.id}")
-            content = self.client.get(f"/api/projects/{self.team.id}/exports/{asset.id}/content?download=true")
+            content = self.client.get(f"/api/projects/{self.team.id}/exports/{asset.id}/content?{query}")
 
         self.assertEqual(retrieve.status_code, status.HTTP_404_NOT_FOUND)
         self.assertEqual((content.status_code, content.get("Location")), (content_status, location))
+
+    @parameterized.expand(
+        [
+            ("a band inside the image", 100, 100, 100, [(255, 0, 0), (0, 0, 255)]),
+            ("a band past the bottom", 250, 100, 50, [(0, 0, 255), (0, 0, 255)]),
+        ]
+    )
+    def test_content_crop_returns_a_band_of_a_png(
+        self,
+        _name: str,
+        crop_top: int,
+        crop_height: int,
+        expected_height: int,
+        expected_first_and_last_rows: list[tuple[int, int, int]],
+    ) -> None:
+        asset = ExportedAsset.objects.create(
+            team=self.team,
+            dashboard=self.dashboard,
+            export_format=ExportedAsset.ExportFormat.PNG,
+            created_by=self.user,
+            content=_two_color_png(width=40, height=300),
+        )
+
+        response = self.client.get(
+            f"/api/projects/{self.team.id}/exports/{asset.id}/content/?crop_top={crop_top}&crop_height={crop_height}"
+        )
+
+        assert response.status_code == status.HTTP_200_OK
+        assert (response["Content-Type"], response["X-PostHog-Image-Width"], response["X-PostHog-Image-Height"]) == (
+            "image/png",
+            "40",
+            "300",
+        )
+        with Image.open(io.BytesIO(response.content)) as band:
+            rgb = band.convert("RGB")
+            assert rgb.size == (40, expected_height)
+            assert [rgb.getpixel((0, 0)), rgb.getpixel((0, expected_height - 1))] == expected_first_and_last_rows
+
+    @parameterized.expand(
+        [
+            ("a non-PNG export", ExportedAsset.ExportFormat.CSV, "crop_top=0&crop_height=100", "crop_top"),
+            (
+                "a crop starting below the image",
+                ExportedAsset.ExportFormat.PNG,
+                "crop_top=300&crop_height=100",
+                "crop_top",
+            ),
+            (
+                "a band shorter than the minimum",
+                ExportedAsset.ExportFormat.PNG,
+                "crop_top=0&crop_height=99",
+                "crop_height",
+            ),
+            (
+                "a band taller than the maximum",
+                ExportedAsset.ExportFormat.PNG,
+                "crop_top=0&crop_height=5001",
+                "crop_height",
+            ),
+            ("crop_top without crop_height", ExportedAsset.ExportFormat.PNG, "crop_top=0", None),
+        ]
+    )
+    def test_content_crop_rejects_invalid_requests(
+        self, _name: str, export_format: str, query: str, expected_attr: str | None
+    ) -> None:
+        asset = ExportedAsset.objects.create(
+            team=self.team,
+            dashboard=self.dashboard,
+            export_format=export_format,
+            created_by=self.user,
+            content=_two_color_png(width=40, height=300),
+        )
+
+        response = self.client.get(f"/api/projects/{self.team.id}/exports/{asset.id}/content/?{query}")
+
+        assert response.status_code == status.HTTP_400_BAD_REQUEST
+        assert response.json()["attr"] == expected_attr
 
     def test_dataset_id_metadata_does_not_hide_an_ordinary_export(self) -> None:
         ordinary_export = ExportedAsset.objects.create(
