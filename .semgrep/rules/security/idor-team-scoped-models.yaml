@@ -1751,6 +1751,7 @@ rules:
                               |SignalUserAutonomyConfig
                               |TaskPin
                               |UserPushToken
+                              |WebAnalyticsDigestAudience
                               |WebauthnCredential
                           )$
                 - focus-metavariable: $SINK
@@ -1809,6 +1810,7 @@ rules:
                         |SignalUserAutonomyConfig
                         |TaskPin
                         |UserPushToken
+                        |WebAnalyticsDigestAudience
                         |WebauthnCredential
                     )$
           - pattern-not: $M.objects. ... .$METHOD2(..., user=$U, ...)

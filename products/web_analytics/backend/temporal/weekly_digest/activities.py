@@ -1,4 +1,5 @@
 import time
+from collections import Counter
 from collections.abc import Iterable
 from datetime import datetime, timedelta
 from itertools import batched
@@ -24,16 +25,19 @@ from posthog.models import Team
 from posthog.models.organization import Organization, OrganizationMembership
 from posthog.models.organization_notification_lock import GovernedSetting, notification_locks_for_users
 from posthog.models.user import User
+from posthog.ph_client import ph_background_capture
 from posthog.sync import database_sync_to_async
 from posthog.tasks.email import NotificationSetting, NotificationSettingType, should_send_notification
 from posthog.temporal.common.digest import OrgBatchPageResult, paginate_index, paginate_keyset
 from posthog.temporal.common.heartbeat import Heartbeater
 from posthog.user_permissions import UserPermissions
+from posthog.utils import get_instance_region
 
-from products.web_analytics.backend import weekly_digest
+from products.web_analytics.backend import digest_audience, weekly_digest
 from products.web_analytics.backend.recap import recap_url_for_team
 from products.web_analytics.backend.temporal.weekly_digest.types import (
     WA_DIGEST_EMAIL_UNAVAILABLE_TYPE,
+    AudienceSource,
     DigestBatchInput,
     DigestBatchResult,
     OrgBatchPageInput,
@@ -241,8 +245,64 @@ def _is_user_targeted_for_digest(user: User, org_id: str) -> bool:
         return False
 
 
+def _audience_source(input: DigestBatchInput) -> AudienceSource:
+    if input.dry_run and input.audience_source:
+        return AudienceSource(input.audience_source)
+    return AudienceSource(settings.WEB_ANALYTICS_DIGEST_AUDIENCE_SOURCE)
+
+
+def _capture_audience_exposed(member: digest_audience.AudienceMember) -> None:
+    ph_background_capture()(
+        distinct_id=str(member.user.distinct_id),
+        event="web analytics digest audience exposed",
+        properties={
+            "arm": member.row.arm,
+            "source": member.row.source,
+            "region": get_instance_region(),
+            "$update_person_last_seen_at": False,
+            "$set_once": {"web_analytics_digest_arm": member.row.arm},
+        },
+    )
+
+
+def _resolve_targeted_memberships(
+    org: Organization,
+    memberships: list[OrganizationMembership],
+    *,
+    source: AudienceSource,
+    dry_run: bool,
+) -> list[OrganizationMembership]:
+    if source == AudienceSource.FLAG:
+        flagged_user_ids = {m.user_id for m in memberships if _is_user_targeted_for_digest(m.user, str(org.id))}
+        targeted_user_ids = flagged_user_ids - digest_audience.holdout_user_ids(flagged_user_ids)
+    else:
+        members = digest_audience.resolve_org_audience(
+            [m.user for m in memberships],
+            percent=settings.WEB_ANALYTICS_DIGEST_AUDIENCE_ROLLOUT_PERCENT,
+            persist=not dry_run,
+        )
+        for member in members:
+            if member.newly_exposed:
+                _capture_audience_exposed(member)
+        targeted_user_ids = {member.user.id for member in members if member.targeted}
+        logger.info(
+            "WA digest audience for org",
+            org_id=str(org.id),
+            members=len(memberships),
+            targeted=len(targeted_user_ids),
+            **Counter(
+                f"{member.row.source}_{member.row.arm}_{'exposed' if member.exposed else 'unexposed'}"
+                for member in members
+            ),
+        )
+    return [m for m in memberships if m.user_id in targeted_user_ids]
+
+
 def _build_and_send_for_org(
-    org_id: str, dry_run: bool = False, retry_budget: weekly_digest.CapacityRetryBudget | None = None
+    org_id: str,
+    dry_run: bool = False,
+    retry_budget: weekly_digest.CapacityRetryBudget | None = None,
+    audience_source: AudienceSource = AudienceSource.FLAG,
 ) -> OrgDigestCounts:
     close_old_connections()
 
@@ -256,7 +316,7 @@ def _build_and_send_for_org(
         return counts
 
     memberships = list(OrganizationMembership.objects.prefetch_related("user").filter(organization_id=org.id))
-    targeted_memberships = [m for m in memberships if _is_user_targeted_for_digest(m.user, str(org.id))]
+    targeted_memberships = _resolve_targeted_memberships(org, memberships, source=audience_source, dry_run=dry_run)
     if not targeted_memberships:
         counts.skipped_reason = "no_targeted_memberships"
         return counts
@@ -366,10 +426,13 @@ def _run_wa_digest_batch(input: DigestBatchInput) -> DigestBatchResult:
 
     totals = DigestBatchResult(batch_size=len(input.org_ids))
     retry_budget = weekly_digest.CapacityRetryBudget(seconds_left=CAPACITY_RETRY_BUDGET_SECONDS)
+    audience_source = _audience_source(input)
 
     for org_id in input.org_ids:
         try:
-            org_counts = _build_and_send_for_org(org_id, dry_run=input.dry_run, retry_budget=retry_budget)
+            org_counts = _build_and_send_for_org(
+                org_id, dry_run=input.dry_run, retry_budget=retry_budget, audience_source=audience_source
+            )
         except Exception as e:
             logger.exception("WA digest failed for org", org_id=org_id, error=str(e))
             capture_exception(e, {"org_id": org_id})

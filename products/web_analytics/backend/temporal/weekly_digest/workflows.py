@@ -17,11 +17,15 @@ with workflow.unsafe.imports_passed_through():
         run_wa_digest_batch,
         send_test_wa_digest,
     )
+    from products.web_analytics.backend.temporal.weekly_digest.audience_seed import seed_audience_page
     from products.web_analytics.backend.temporal.weekly_digest.types import (
         WA_DIGEST_THRESHOLD_EXCEEDED_TYPE,
         DigestBatchInput,
         DigestBatchResult,
         OrgBatchPageInput,
+        SeedAudienceCounts,
+        SeedAudienceInput,
+        SeedAudiencePageInput,
         SendTestDigestInput,
         WAWeeklyDigestInput,
     )
@@ -53,7 +57,7 @@ class WAWeeklyDigestWorkflow(PostHogWorkflow):
             async with semaphore:
                 return await workflow.execute_activity(
                     run_wa_digest_batch,
-                    DigestBatchInput(org_ids=batch, dry_run=input.dry_run),
+                    DigestBatchInput(org_ids=batch, dry_run=input.dry_run, audience_source=input.audience_source),
                     start_to_close_timeout=timedelta(minutes=30),
                     heartbeat_timeout=timedelta(minutes=5),
                     retry_policy=ACTIVITY_RETRY_POLICY,
@@ -154,3 +158,26 @@ class WAWeeklyDigestTestWorkflow(PostHogWorkflow):
             start_to_close_timeout=timedelta(minutes=10),
             retry_policy=common.RetryPolicy(maximum_attempts=1),
         )
+
+
+@workflow.defn(name="wa-digest-audience-seed")
+class WADigestAudienceSeedWorkflow(PostHogWorkflow):
+    inputs_cls = SeedAudienceInput
+
+    @workflow.run
+    async def run(self, input: SeedAudienceInput) -> dict:
+        totals = SeedAudienceCounts()
+        cursor: int | None = None
+        while True:
+            page = await workflow.execute_activity(
+                seed_audience_page,
+                SeedAudiencePageInput(seed=input, cursor=cursor),
+                start_to_close_timeout=timedelta(minutes=30),
+                heartbeat_timeout=timedelta(minutes=5),
+                retry_policy=ACTIVITY_RETRY_POLICY,
+            )
+            totals += page.counts
+            if page.cursor is None:
+                break
+            cursor = page.cursor
+        return {"dry_run": input.dry_run, **dataclasses.asdict(totals)}

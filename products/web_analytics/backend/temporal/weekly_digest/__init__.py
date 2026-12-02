@@ -6,7 +6,9 @@ from products.web_analytics.backend.temporal.weekly_digest.activities import (
     run_wa_digest_batch,
     send_test_wa_digest,
 )
+from products.web_analytics.backend.temporal.weekly_digest.audience_seed import seed_audience_page
 from products.web_analytics.backend.temporal.weekly_digest.workflows import (
+    WADigestAudienceSeedWorkflow,
     WAWeeklyDigestTestWorkflow,
     WAWeeklyDigestWorkflow,
 )
@@ -14,10 +16,11 @@ from products.web_analytics.backend.temporal.weekly_digest.workflows import (
 if TYPE_CHECKING:
     from posthog.temporal.common.registration import ActivityDefinition
 
-WORKFLOWS = [WAWeeklyDigestWorkflow, WAWeeklyDigestTestWorkflow]
+WORKFLOWS = [WAWeeklyDigestWorkflow, WAWeeklyDigestTestWorkflow, WADigestAudienceSeedWorkflow]
 ACTIVITIES: list[ActivityDefinition] = [
     get_org_batch_page,
     run_wa_digest_batch,
     push_wa_digest_metrics_activity,
     send_test_wa_digest,
+    seed_audience_page,
 ]
