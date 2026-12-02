@@ -52,12 +52,12 @@ NGROK_MARKER = "ngrok"
 
 SETUP_FIX = "hogli tasks:setup"
 REFRESH_FIX = "hogli tasks:setup --refresh-token"
-PRODUCTS_FIX = f"hogli tasks:setup --products '*' (or add {GATEWAY_PRODUCT} to your list)"
+PRODUCTS_FIX = "hogli tasks:setup --products '*'"
 FUNNEL_FIX = "hogli tasks:funnel up"
-RESTART_FIX = f"re-activate flox, then run `{_shared.RESTART_COMMAND}`"
+RESTART_FIX = f"re-activate flox, then {_shared.RESTART_COMMAND}"
 REACTIVATE_FIX = "re-activate flox"
-MODAL_FIX = f"{SETUP_FIX} (or copy 'Modal Development Token' from the General vault in 1Password)"
-ORG_PLAN_FIX = "add posthog_code_usage to the org's available_product_features, or pick a free-tier model"
+MODAL_FIX = SETUP_FIX
+ORG_PLAN_FIX = "add posthog_code_usage to the org's product features"
 DEVBOX_SSH_FIX = "hogli devbox:setup"
 
 HTTP_TIMEOUT_SECONDS = (2.0, 3.0)
@@ -168,12 +168,12 @@ class Env:
         return {values[0] for files in (self.files, self.raw) if (values := files[ENV_LOCAL].get(key))}
 
 
-@click.command(name="tasks:doctor", help="Check your local Tasks-on-Modal setup and print the fix for each problem.")
-@click.option("--json", "as_json", is_flag=True, help="Print the results as JSON, for agents.")
+@click.command(name="tasks:doctor", help="Check local setup.")
+@click.option("--json", "as_json", is_flag=True, help="JSON output.")
 @click.option(
     "--devbox",
     "devbox_name",
-    help="Check the stack on this devbox from your laptop: its env, and the port forward to it.",
+    help="Check this devbox from the laptop.",
 )
 def tasks_doctor(as_json: bool, devbox_name: str | None) -> None:
     secrets = get_manifest().secrets_config
@@ -213,7 +213,7 @@ def run_checks(
     texts = _shared.read_env(root)
     env = Env.from_texts(texts, environ, secret_marker)
     on_box = environ.get("CODER_WORKSPACE_NAME")
-    funnel_fix = f"on your laptop: {FUNNEL_FIX} --devbox {on_box}" if on_box else FUNNEL_FIX
+    funnel_fix = f"on the laptop: {FUNNEL_FIX} --devbox {on_box}" if on_box else FUNNEL_FIX
     return _run_parallel(
         [
             *_env_checks(env, funnel_fix),
@@ -233,13 +233,12 @@ def _devbox_checks(devbox_name: str, secret_marker: str | None) -> list[Result]:
         dns = pool.submit(_tailscale_dns)
         box_texts, forward_result, laptop_dns = texts.result(), forward.result(), dns.result()
     if box_texts is None:
-        reason = f"could not read the env files on {devbox_name} over SSH"
+        reason = f"no ssh to {devbox_name}"
         return [Result("devbox", "fail", reason, DEVBOX_SSH_FIX)]
     env = Env.from_texts(box_texts, {}, secret_marker)
     funnel_fix = f"{FUNNEL_FIX} --devbox {devbox_name}"
     skipped = [
-        Result(name, "skip", f"runs on {devbox_name}: run `hogli tasks:doctor` there")
-        for name in ("shell", "worker", "org_plan")
+        Result(name, "skip", f"run hogli tasks:doctor on {devbox_name}") for name in ("shell", "worker", "org_plan")
     ]
     checks: list[NamedCheck] = [
         *_env_checks(env, funnel_fix),
@@ -273,7 +272,7 @@ def _guarded(name: str, check: Check) -> Result:
     try:
         return check()
     except Exception as error:
-        return Result(name, "fail", f"the check crashed with {type(error).__name__}")
+        return Result(name, "fail", f"crashed ({type(error).__name__})")
 
 
 def check_provider(env: Env) -> Result:
@@ -282,18 +281,18 @@ def check_provider(env: Env) -> Result:
     if value == PROVIDER:
         return Result("provider", "pass", f"{value} (from {source})")
     if value is None:
-        return Result("provider", "fail", "SANDBOX_PROVIDER is unset, so runs do not use Modal", SETUP_FIX)
-    return Result("provider", "fail", f"SANDBOX_PROVIDER is {value!r} in {source}, not {PROVIDER}", SETUP_FIX)
+        return Result("provider", "fail", "unset", SETUP_FIX)
+    return Result("provider", "fail", f"{value!r} in {source}", SETUP_FIX)
 
 
 def check_shadowing(env: Env) -> Result:
     local = env.files[ENV_LOCAL]
     shadowed = [key for key in TRACKED_KEYS if key in env.files[ENV] and key in local and env.get(key) != local[key][0]]
     if not shadowed:
-        return Result("shadowing", "pass", f"no {ENV} value hides a different {ENV_LOCAL} value")
+        return Result("shadowing", "pass", "none")
     keys = ", ".join(shadowed)
-    reason = f"{ENV} overrides {ENV_LOCAL} for {keys} (flox sources {ENV}, so it wins)"
-    return Result("shadowing", "warn", reason, f"keep {keys} in one file only")
+    reason = f"{ENV} hides {ENV_LOCAL}: {keys}"
+    return Result("shadowing", "warn", reason, f"keep {keys} in one file")
 
 
 def check_shell(env: Env) -> Result:
@@ -306,27 +305,25 @@ def check_shell(env: Env) -> Result:
         and env.shell[key] not in env.loaded(key) | env.local(key)
     ]
     if not stale:
-        return Result("shell", "pass", "this shell matches the env files")
-    return Result("shell", "warn", f"this shell still holds old values for {', '.join(stale)}", REACTIVATE_FIX)
+        return Result("shell", "pass", "matches env files")
+    return Result("shell", "warn", f"stale: {', '.join(stale)}", REACTIVATE_FIX)
 
 
 def check_modal(env: Env) -> Result:
     token_id, secret = (env.get(key) for key in MODAL_KEYS)
     if not token_id or not secret:
-        return Result("modal", "fail", "MODAL_TOKEN_ID or MODAL_TOKEN_SECRET is unset", MODAL_FIX)
+        return Result("modal", "fail", "unset", MODAL_FIX)
     if any(env.is_reference(key) for key in MODAL_KEYS):
-        return Result("modal", "skip", "the Modal token is a secret reference, resolved only when the stack starts")
+        return Result("modal", "skip", "1Password ref")
     verdict = modal_verify(token_id, secret)
     masked = _shared.mask_secret(token_id)
     if verdict == "accepted":
-        return Result("modal", "pass", f"Modal accepts token {masked}")
+        return Result("modal", "pass", f"accepted ({masked})")
     if verdict == "rejected":
-        return Result("modal", "fail", f"Modal rejects token {masked}", MODAL_FIX)
+        return Result("modal", "fail", f"rejected ({masked})", MODAL_FIX)
     if verdict == "missing":
-        return Result(
-            "modal", "warn", "the modal package is not installed in hogli's Python, so the token is unchecked"
-        )
-    return Result("modal", "warn", "could not reach Modal to check the token")
+        return Result("modal", "warn", "modal package missing, unchecked")
+    return Result("modal", "warn", "Modal unreachable, unchecked")
 
 
 def modal_verify(token_id: str, secret: str) -> ModalVerdict:
@@ -351,31 +348,31 @@ def check_gateway_url(env: Env) -> Result:
     if value == GATEWAY_URL:
         return Result("gateway_url", "pass", value)
     if value is None:
-        return Result("gateway_url", "fail", "SANDBOX_AI_GATEWAY_URL is unset", SETUP_FIX)
+        return Result("gateway_url", "fail", "unset", SETUP_FIX)
     if urlsplit(value).hostname == LEGACY_GATEWAY_HOST:
-        reason = f"{value} is the legacy gateway, which answers 404 for dev tokens"
+        reason = f"{value} is the legacy gateway"
         return Result("gateway_url", "fail", reason, SETUP_FIX)
-    return Result("gateway_url", "fail", f"{value} is not {GATEWAY_URL}", SETUP_FIX)
+    return Result("gateway_url", "fail", f"{value}, expected {GATEWAY_URL}", SETUP_FIX)
 
 
 def check_gateway_products(env: Env) -> Result:
     products = _shared.product_entries(env.get("SANDBOX_AI_GATEWAY_PRODUCTS"))
     if products == [_shared.ALL_PRODUCTS]:
-        return Result("gateway_products", "pass", f"{_shared.ALL_PRODUCTS} (every product)")
+        return Result("gateway_products", "pass", f"{_shared.ALL_PRODUCTS} (all)")
     if GATEWAY_PRODUCT in products:
         return Result("gateway_products", "pass", ",".join(products))
     if not products:
-        return Result("gateway_products", "fail", "SANDBOX_AI_GATEWAY_PRODUCTS is unset", SETUP_FIX)
-    reason = f"SANDBOX_AI_GATEWAY_PRODUCTS is an explicit list without {GATEWAY_PRODUCT}"
+        return Result("gateway_products", "fail", "unset", SETUP_FIX)
+    reason = f"list lacks {GATEWAY_PRODUCT}"
     return Result("gateway_products", "fail", reason, PRODUCTS_FIX)
 
 
 def check_dev_token(env: Env, now: datetime) -> Result:
     token = env.get(TOKEN_KEY)
     if not token:
-        return Result("dev_token", "fail", f"{TOKEN_KEY} is unset", SETUP_FIX)
+        return Result("dev_token", "fail", "unset", SETUP_FIX)
     if env.is_reference(TOKEN_KEY):
-        return Result("dev_token", "skip", f"{TOKEN_KEY} is a secret reference, resolved only when the stack starts")
+        return Result("dev_token", "skip", "1Password ref")
     masked = _shared.mask_secret(token)
     health = _shared.token_health(token, timeout_seconds=TOKEN_CHECK_TIMEOUT_SECONDS)
     problem = (health.problem or "").replace(token, masked)
@@ -392,7 +389,7 @@ def check_dev_token(env: Env, now: datetime) -> Result:
     if health.state == "expiring":
         return Result("dev_token", "warn", detail, REFRESH_FIX)
     if health.remaining_usd is not None and health.remaining_usd < BUDGET_WARN_USD:
-        return Result("dev_token", "warn", f"{detail}: the budget is nearly spent", REFRESH_FIX)
+        return Result("dev_token", "warn", f"{detail}, budget low", REFRESH_FIX)
     return Result("dev_token", "pass", detail)
 
 
@@ -409,25 +406,25 @@ def check_funnel(env: Env, name: FunnelCheck, fix: str) -> Result:
     )
     code = _shared.probe(check, timeout_seconds=HTTP_TIMEOUT_SECONDS).status
     if code == expected:
-        return Result(name, "pass", f"{url} answers {code} without a token, as expected")
+        return Result(name, "pass", f"{url} gated ({code})")
     if code is None:
-        return Result(name, "fail", f"{url} does not answer", fix)
+        return Result(name, "fail", f"{url} not answering", fix)
     if code == 502:
-        return Result(name, "fail", f"{url} answers 502: the Funnel is up, {spec.service} is down", RESTART_FIX)
+        return Result(name, "fail", f"{url} 502: {spec.service} down", RESTART_FIX)
     if code in spec.ungated:
-        return Result(name, "warn", f"{url} answers {code} without a token: no token gate", fix)
-    return Result(name, "fail", f"{url} answers {code}, expected {expected}", fix)
+        return Result(name, "warn", f"{url} {code} without a token: ungated", fix)
+    return Result(name, "fail", f"{url} {code}, expected {expected}", fix)
 
 
 def check_worker(env: Env) -> Result:
     if sys.platform != "linux":
-        return Result("worker", "skip", f"cannot read the worker's environment on {sys.platform}")
+        return Result("worker", "skip", f"unreadable on {sys.platform}")
     pids = worker_pids()
     if not pids:
-        return Result("worker", "skip", "the Temporal worker is not running")
+        return Result("worker", "skip", "not running")
     environs = [environ for environ in map(worker_environ, pids) if environ is not None]
     if not environs:
-        return Result("worker", "skip", "cannot read the worker's environment")
+        return Result("worker", "skip", "unreadable")
     stale = sorted(
         {
             key
@@ -437,8 +434,8 @@ def check_worker(env: Env) -> Result:
         }
     )
     if not stale:
-        return Result("worker", "pass", "the running worker uses the env files")
-    return Result("worker", "fail", f"restart needed: the worker has different {', '.join(stale)}", RESTART_FIX)
+        return Result("worker", "pass", "matches env files")
+    return Result("worker", "fail", f"stale: {', '.join(stale)}", RESTART_FIX)
 
 
 def worker_pids() -> list[int]:
@@ -465,30 +462,30 @@ def worker_environ(pid: int) -> dict[str, str] | None:
 
 def check_on_box(env: Env, on_box: str | None) -> Result:
     if not on_box:
-        return Result("devbox", "skip", "not on a devbox (pass --devbox NAME from your laptop to check one)")
+        return Result("devbox", "skip", "not on a devbox")
     host = urlsplit(env.get("SANDBOX_API_URL") or "").hostname
     if host is None:
-        return Result("devbox", "skip", f"on devbox {on_box}, but SANDBOX_API_URL is unset")
-    return Result("devbox", "pass", f"on devbox {on_box}: the Funnel runs on {host}")
+        return Result("devbox", "skip", f"{on_box}: SANDBOX_API_URL unset")
+    return Result("devbox", "pass", f"{on_box}: Funnel on {host}")
 
 
 def check_devbox(env: Env, devbox_name: str, forward: Result, laptop_dns: str | None) -> Result:
     if forward.status != "pass":
         return forward
     if laptop_dns is None:
-        return Result("devbox", "warn", "Tailscale is not connected, so the Funnel host is unknown", FUNNEL_FIX)
+        return Result("devbox", "warn", "Tailscale not connected", FUNNEL_FIX)
     wrong = [key for key, value in _shared.funnel_urls(laptop_dns).items() if env.get(key) != value]
     if wrong:
-        reason = f"{', '.join(wrong)} on {devbox_name} do not point at this laptop ({laptop_dns})"
+        reason = f"{', '.join(wrong)} not at {laptop_dns}"
         return Result("devbox", "fail", reason, f"{FUNNEL_FIX} --devbox {devbox_name}")
-    return Result("devbox", "pass", f"the port forward to {devbox_name} is up and its URLs point at {laptop_dns}")
+    return Result("devbox", "pass", f"forward up, URLs at {laptop_dns}")
 
 
 def _port_forward(devbox_name: str) -> Result:
     closed = [str(port) for port in _shared.DEVBOX_FORWARD_PORTS if not _shared.port_open(port)]
     if not closed:
-        return Result("devbox", "pass", f"the port forward to {devbox_name} is up")
-    reason = f"nothing listens on {', '.join(closed)}: the port forward is down"
+        return Result("devbox", "pass", "forward up")
+    reason = f"forward down ({', '.join(closed)})"
     return Result("devbox", "fail", reason, f"{FUNNEL_FIX} --devbox {devbox_name}")
 
 
@@ -531,21 +528,21 @@ def check_funnel_public(env: Env, local_dns: str | None, fix: str) -> Result:
     if host is None:
         return Result("funnel_public", "skip", "SANDBOX_API_URL is unset")
     if local_dns is None:
-        return Result("funnel_public", "skip", "Tailscale is not connected here, so the Funnel config is unknown")
+        return Result("funnel_public", "skip", "Tailscale not connected")
     if host != local_dns:
-        reason = f"the Funnel runs on {host}: run `hogli tasks:doctor` there to check that it is public"
+        reason = f"Funnel on {host}: check there"
         return Result("funnel_public", "skip", reason)
     allowed = funnel_allowed()
     if allowed is None:
-        return Result("funnel_public", "warn", "could not read `tailscale funnel status`", fix)
+        return Result("funnel_public", "warn", "tailscale funnel status unreadable", fix)
     ports = sorted(
         {urlsplit(url).port or _shared.FUNNEL_API_PORT for url in (api_url, mcp_url) if urlsplit(url).hostname == host}
     )
     private = [str(port) for port in ports if f"{host}:{port}" not in allowed]
     if private:
-        reason = f"port {', '.join(private)} is served on the tailnet only, so Modal cannot reach it"
+        reason = f"port {', '.join(private)} tailnet-only"
         return Result("funnel_public", "fail", reason, fix)
-    return Result("funnel_public", "pass", f"Funnel is public on port {', '.join(map(str, ports))}")
+    return Result("funnel_public", "pass", f"public on {', '.join(map(str, ports))}")
 
 
 def funnel_allowed() -> set[str] | None:
@@ -573,15 +570,15 @@ def _tailscale_dns() -> str | None:
 def check_org_plan(env: Env) -> Result:
     orgs = org_plans(env.get("DATABASE_URL") or env.shell.get("DATABASE_URL") or DATABASE_URL_DEFAULT)
     if orgs is None:
-        return Result("org_plan", "skip", "local Postgres is not reachable")
+        return Result("org_plan", "skip", "Postgres unreachable")
     if not orgs:
-        return Result("org_plan", "skip", "there are no local orgs yet")
+        return Result("org_plan", "skip", "no orgs yet")
     free = [name for name, paid in orgs if not paid]
     if not free:
-        return Result("org_plan", "pass", "every local org has the PostHog Code paid plan")
+        return Result("org_plan", "pass", "all paid")
     names = ", ".join(free[:3]) + (f" and {len(free) - 3} more" if len(free) > 3 else "")
     total = f"the first {ORG_LIMIT}" if len(orgs) == ORG_LIMIT else str(len(orgs))
-    reason = f"{len(free)} of {total} local orgs are on the free PostHog Code plan, which refuses Claude: {names}"
+    reason = f"{len(free)} of {total} orgs on the free plan: {names}"
     return Result("org_plan", "warn", reason, ORG_PLAN_FIX)
 
 
@@ -607,8 +604,8 @@ def check_legacy_keys(env: Env) -> Result:
         if any(_shared.disable_reason(key, value) is not None for value in env.files[name].get(key, []))
     ]
     if not found:
-        return Result("legacy_keys", "pass", "no legacy gateway keys")
-    return Result("legacy_keys", "warn", f"leftover gateway config: {', '.join(found)}", SETUP_FIX)
+        return Result("legacy_keys", "pass", "none")
+    return Result("legacy_keys", "warn", f"{', '.join(found)}", SETUP_FIX)
 
 
 def check_ngrok(env: Env) -> Result:
@@ -619,11 +616,11 @@ def check_ngrok(env: Env) -> Result:
         if any(NGROK_MARKER in value for value in values)
     ]
     if not found:
-        return Result("ngrok", "pass", "no ngrok URLs")
+        return Result("ngrok", "pass", "none")
     listed = ", ".join(f"{key} in {name}" for key, name in found)
     manual = sorted({key for key, _ in found if key not in FUNNEL_KEYS})
-    fix = f"comment out or replace {', '.join(manual)}" if manual else SETUP_FIX
-    return Result("ngrok", "warn", f"ngrok URLs left over: {listed}", fix)
+    fix = f"replace {', '.join(manual)}" if manual else SETUP_FIX
+    return Result("ngrok", "warn", f"{listed}", fix)
 
 
 def _run(

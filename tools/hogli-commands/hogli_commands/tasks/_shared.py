@@ -130,7 +130,7 @@ def token_health(token: str, *, timeout_seconds: float) -> TokenHealth:
         status = gateway.token_status(posthog_auth.DEFAULT_HOST, token, timeout_seconds=timeout_seconds)
     except gateway.GatewayRefusal as error:
         if error.status_code == 404:
-            return TokenHealth("dead", "the gateway does not know the current one")
+            return TokenHealth("dead", "unknown to the gateway")
         return TokenHealth("unchecked", f"could not check the current one: {error.message}")
     except click.ClickException as error:
         return TokenHealth("unchecked", f"unchecked ({error.message})")

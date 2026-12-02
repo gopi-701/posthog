@@ -292,7 +292,7 @@ tasks:
         description: Expose dev stack to sandboxes
     tasks:doctor:
         click: hogli_commands.tasks.doctor:tasks_doctor
-        description: Check your local Tasks-on-Modal setup and print the fix for each problem (read-only, --json for agents)
+        description: Check local setup
 devenv:
     dev:setup:
         click: hogli_commands.devenv.cli:dev_setup

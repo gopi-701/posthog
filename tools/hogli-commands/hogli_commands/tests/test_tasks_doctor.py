@@ -175,7 +175,7 @@ _REFERENCE = "op://General/Modal Development Token/MODAL_TOKEN_SECRET"
             "shadowing",
             lambda s: s.env.update(SANDBOX_PROVIDER="docker"),
             "warn",
-            "keep SANDBOX_PROVIDER in one file only",
+            "keep SANDBOX_PROVIDER in one file",
         ),
         ("shadowing", lambda s: s.env.update(SANDBOX_PROVIDER="MODAL_DOCKER"), "pass", None),
         ("shell", _set(), "pass", None),
@@ -261,12 +261,12 @@ _REFERENCE = "op://General/Modal Development Token/MODAL_TOKEN_SECRET"
         ("legacy_keys", _set(SANDBOX_AI_GATEWAY_WORKER_URL="https://ai-gateway.us.posthog.com"), "pass", None),
         ("ngrok", _set(), "pass", None),
         ("ngrok", _set(SANDBOX_MCP_URL="https://abc.ngrok.app/mcp"), "warn", "hogli tasks:setup"),
-        ("ngrok", _set(SITE_URL="https://abc.ngrok.app"), "warn", "comment out or replace SITE_URL"),
+        ("ngrok", _set(SITE_URL="https://abc.ngrok.app"), "warn", "replace SITE_URL"),
         (
             "ngrok",
             _all(_attr("local_lines", ["SITE_URL=https://abc.ngrok.app"]), _set(SITE_URL="http://localhost:8010")),
             "warn",
-            "comment out or replace SITE_URL",
+            "replace SITE_URL",
         ),
         ("devbox", _set(), "skip", None),
         ("devbox", lambda s: s.shell.update(CODER_WORKSPACE_NAME="box"), "pass", None),
@@ -341,7 +341,7 @@ def test_provider_names_the_file_whose_value_wins(stack: Stack) -> None:
 def test_on_a_devbox_the_funnel_fix_runs_on_the_laptop(stack: Stack) -> None:
     stack.shell["CODER_WORKSPACE_NAME"] = "jonathan-box"
     stack.http["GET"] = None
-    assert stack.check("funnel_api")["fix"] == "on your laptop: hogli tasks:funnel up --devbox jonathan-box"
+    assert stack.check("funnel_api")["fix"] == "on the laptop: hogli tasks:funnel up --devbox jonathan-box"
 
 
 def test_org_plan_queries_the_configured_database(stack: Stack) -> None:
@@ -351,7 +351,7 @@ def test_org_plan_queries_the_configured_database(stack: Stack) -> None:
 
 def test_org_plan_does_not_claim_a_capped_count_is_the_total(stack: Stack) -> None:
     stack.orgs = [(f"Org {index}", False) for index in range(doctor.ORG_LIMIT)]
-    assert f"of the first {doctor.ORG_LIMIT} local orgs" in stack.check("org_plan")["reason"]
+    assert f"of the first {doctor.ORG_LIMIT} orgs" in stack.check("org_plan")["reason"]
 
 
 @pytest.mark.parametrize("args", [(), ("--json",)])
