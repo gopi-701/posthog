@@ -149,6 +149,7 @@ from ..logic.traces.trace_metrics import (
     bucket_starts,
     has_no_previous_window,
     has_too_many_buckets,
+    last_bucket_partial,
     previous_window,
     tiles_of,
     zoned_selection,
@@ -594,6 +595,7 @@ def _to_trace_metrics(
         previous_date_to=previous.end,
         bucket_size=contracts.TraceMetricBucketSize(size.value),
         bucket_starts=starts,
+        last_bucket_partial=last_bucket_partial(window, size, starts),
         tiles=[
             contracts.TraceMetricTile(
                 key=contracts.TraceMetricKey(tile.key.value),

@@ -41,6 +41,7 @@ export function ErrorsListHost(): JSX.Element {
         pageIndex,
         sortedBy,
         nothingCaptured,
+        lastBucketPartial,
         rangeTooLongDetail,
     } = useValues(errorsListLogic)
     const { setPageIndex, setOrder, reload } = useActions(errorsListLogic)
@@ -64,11 +65,12 @@ export function ErrorsListHost(): JSX.Element {
                 order: sortedBy,
                 onOrder: setOrder,
                 onOpen: openError,
+                lastBucketPartial,
                 firstSeen,
                 timezone,
                 'data-attr': DATA_ATTR,
             }),
-        [maxOccurrences, sortedBy, setOrder, openError, firstSeen, timezone]
+        [maxOccurrences, sortedBy, setOrder, openError, lastBucketPartial, firstSeen, timezone]
     )
     const rowProps = useCallback(
         (item: ErrorListItemApi): HTMLAttributes<HTMLTableRowElement> & { 'data-attr': string } => ({
