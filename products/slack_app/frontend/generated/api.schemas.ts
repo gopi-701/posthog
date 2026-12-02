@@ -472,7 +472,7 @@ export interface SlackAppJoinChannelsResultApi {
     results: SlackAppChannelJoinResultApi[]
 }
 
-export interface SlackDailyFocusContextMessageApi {
+export interface SlackUserContextMessageApi {
     /**
      * Slack ID of the person who posted the message.
      * @nullable
@@ -484,7 +484,7 @@ export interface SlackDailyFocusContextMessageApi {
     text: string
 }
 
-export interface SlackDailyFocusMessageApi {
+export interface SlackUserMessageApi {
     /** Slack ID of the channel the message is in. */
     channel_id: string
     /**
@@ -499,7 +499,7 @@ export interface SlackDailyFocusMessageApi {
     author_user_id: string | null
     /** Whether an app or a bot posted the message. */
     author_is_bot: boolean
-    /** Slack timestamp of the message. Give it to slack-daily-focus-thread with the channel ID. */
+    /** Slack timestamp of the message. Give it to slack-user-thread with the channel ID. */
     ts: string
     /** Message text, cut at 2,000 characters. */
     text: string
@@ -509,14 +509,14 @@ export interface SlackDailyFocusMessageApi {
      */
     permalink: string | null
     /** Messages just before this one. In a thread, only messages of that thread. Only top results have them. */
-    context_before: SlackDailyFocusContextMessageApi[]
+    context_before: SlackUserContextMessageApi[]
     /** Messages just after this one. In a thread, only messages of that thread. Only top results have them. */
-    context_after: SlackDailyFocusContextMessageApi[]
+    context_after: SlackUserContextMessageApi[]
 }
 
-export interface SlackDailyFocusSearchPageApi {
+export interface SlackUserSearchPageApi {
     /** Matching messages, newest first. */
-    messages: SlackDailyFocusMessageApi[]
+    messages: SlackUserMessageApi[]
     /**
      * Cursor for the next page, or null when there are no more results.
      * @nullable
@@ -524,7 +524,7 @@ export interface SlackDailyFocusSearchPageApi {
     next_cursor: string | null
 }
 
-export interface SlackDailyFocusReactionApi {
+export interface SlackUserReactionApi {
     /** Emoji name of the reaction, without colons. */
     name: string
     /** Slack IDs of people who reacted. Slack can list fewer than count. */
@@ -533,7 +533,7 @@ export interface SlackDailyFocusReactionApi {
     count: number
 }
 
-export interface SlackDailyFocusThreadMessageApi {
+export interface SlackUserThreadMessageApi {
     /**
      * Slack ID of the person who posted the message.
      * @nullable
@@ -546,14 +546,14 @@ export interface SlackDailyFocusThreadMessageApi {
     /** Message text, cut at 2,000 characters. */
     text: string
     /** Emoji reactions on the message. */
-    reactions: SlackDailyFocusReactionApi[]
+    reactions: SlackUserReactionApi[]
 }
 
-export interface SlackDailyFocusThreadApi {
+export interface SlackUserThreadApi {
     /** Slack ID of the channel. */
     channel_id: string
     /** The thread's root message and its replies, oldest first. */
-    messages: SlackDailyFocusThreadMessageApi[]
+    messages: SlackUserThreadMessageApi[]
     /** Whether the thread has more replies than the 100 returned. */
     has_more: boolean
 }
@@ -577,7 +577,7 @@ export const SlackAppWorkspaceSetupRetrieveEntry = {
     Other: 'other',
 } as const
 
-export type SlackDailyFocusSearchParams = {
+export type SlackUserSearchParams = {
     /**
      * Unix timestamp in seconds. Only messages posted after this time are returned.
      * @minimum 0
@@ -597,7 +597,7 @@ export type SlackDailyFocusSearchParams = {
     query: string
 }
 
-export type SlackDailyFocusThreadParams = {
+export type SlackUserThreadParams = {
     /**
      * Slack ID of the channel, as a search result gives it.
      * @minLength 1

@@ -9,7 +9,7 @@ from rest_framework.test import APIClient
 
 from posthog.models import OAuthApplication, User
 from posthog.models.organization import OrganizationMembership
-from posthog.scopes.catalog import SLACK_DAILY_FOCUS_SCOPE
+from posthog.scopes.catalog import SLACK_USER_SCOPE
 from posthog.temporal.oauth import MCP_READ_SCOPES
 
 from products.slack_app.backend.logic.daily_focus_slack import RUN_STATE_KEY
@@ -18,7 +18,7 @@ from products.tasks.backend.facade.testing import create_task_run_oauth_access_t
 from products.tasks.backend.models import Task, TaskRun
 
 SLACK = "products.slack_app.backend.logic.daily_focus_slack.SlackWebClient"
-RUN_SCOPES = [*MCP_READ_SCOPES, SLACK_DAILY_FOCUS_SCOPE]
+RUN_SCOPES = [*MCP_READ_SCOPES, SLACK_USER_SCOPE]
 SEARCH_ANSWER = {
     "ok": True,
     "results": {
@@ -91,7 +91,7 @@ def daily_focus_run(org_team_user, workspace_integration, link_user):
             )
         client = APIClient()
         client.credentials(HTTP_AUTHORIZATION=f"Bearer {token}")
-        return client, f"/api/projects/{team.id}/slack_daily_focus"
+        return client, f"/api/projects/{team.id}/slack_user"
 
     cache.clear()
     return _run

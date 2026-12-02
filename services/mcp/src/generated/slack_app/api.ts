@@ -9,10 +9,10 @@
 import * as zod from 'zod'
 
 /**
- * Search the public channels, and the private channels the person allowed, of the person this daily focus run is for. Direct messages are never searched. Each page has at most 20 messages.
- * @summary Search the person's Slack for the daily focus
+ * Search the public channels, and the private channels the person allowed, of the person this run is for. Direct messages are never searched. Each page has at most 20 messages.
+ * @summary Search Slack as the person this run is for
  */
-export const SlackDailyFocusSearchParams = () => zod.object({
+export const SlackUserSearchParams = () => zod.object({
     project_id: zod
         .string()
         .describe(
@@ -20,38 +20,38 @@ export const SlackDailyFocusSearchParams = () => zod.object({
         ),
 })
 
-export const slackDailyFocusSearchQueryAfterMin = 0
+export const slackUserSearchQueryAfterMin = 0
 
-export const slackDailyFocusSearchQueryCursorMax = 500
+export const slackUserSearchQueryCursorMax = 500
 
-export const slackDailyFocusSearchQueryQueryMax = 500
+export const slackUserSearchQueryQueryMax = 500
 
-export const SlackDailyFocusSearchQueryParams = () => zod.object({
+export const SlackUserSearchQueryParams = () => zod.object({
     after: zod
         .number()
-        .min(slackDailyFocusSearchQueryAfterMin)
+        .min(slackUserSearchQueryAfterMin)
         .optional()
         .describe('Unix timestamp in seconds. Only messages posted after this time are returned.'),
     cursor: zod
         .string()
         .min(1)
-        .max(slackDailyFocusSearchQueryCursorMax)
+        .max(slackUserSearchQueryCursorMax)
         .optional()
         .describe('The next_cursor value of the previous page. Leave it out for the first page.'),
     query: zod
         .string()
         .min(1)
-        .max(slackDailyFocusSearchQueryQueryMax)
+        .max(slackUserSearchQueryQueryMax)
         .describe(
             'What to search for in Slack. A `<@U…>` mention finds messages that mention that person. Words find messages about them, by meaning and by keyword.'
         ),
 })
 
 /**
- * Read a whole thread with its reactions, as the person this daily focus run is for can see it. Returns 403 when the person's Slack account link does not allow channel history.
- * @summary Read a Slack thread for the daily focus
+ * Read a whole thread with its reactions, as the person this run is for can see it. Returns 403 when the person's Slack account link does not allow channel history.
+ * @summary Read a Slack thread as the person this run is for
  */
-export const SlackDailyFocusThreadParams = () => zod.object({
+export const SlackUserThreadParams = () => zod.object({
     project_id: zod
         .string()
         .describe(
@@ -59,24 +59,24 @@ export const SlackDailyFocusThreadParams = () => zod.object({
         ),
 })
 
-export const slackDailyFocusThreadQueryChannelIdMax = 40
+export const slackUserThreadQueryChannelIdMax = 40
 
-export const slackDailyFocusThreadQueryChannelIdRegExp = new RegExp('^[CG][A-Z0-9]+$')
-export const slackDailyFocusThreadQueryTsMax = 32
+export const slackUserThreadQueryChannelIdRegExp = new RegExp('^[CG][A-Z0-9]+$')
+export const slackUserThreadQueryTsMax = 32
 
-export const slackDailyFocusThreadQueryTsRegExp = new RegExp('^\\d+\\.\\d+$')
+export const slackUserThreadQueryTsRegExp = new RegExp('^\\d+\\.\\d+$')
 
-export const SlackDailyFocusThreadQueryParams = () => zod.object({
+export const SlackUserThreadQueryParams = () => zod.object({
     channel_id: zod
         .string()
         .min(1)
-        .max(slackDailyFocusThreadQueryChannelIdMax)
-        .regex(slackDailyFocusThreadQueryChannelIdRegExp)
+        .max(slackUserThreadQueryChannelIdMax)
+        .regex(slackUserThreadQueryChannelIdRegExp)
         .describe('Slack ID of the channel, as a search result gives it.'),
     ts: zod
         .string()
         .min(1)
-        .max(slackDailyFocusThreadQueryTsMax)
-        .regex(slackDailyFocusThreadQueryTsRegExp)
+        .max(slackUserThreadQueryTsMax)
+        .regex(slackUserThreadQueryTsRegExp)
         .describe('Slack timestamp of any message in the thread, as a search result gives it.'),
 })

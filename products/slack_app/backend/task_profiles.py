@@ -1,6 +1,6 @@
 from dataclasses import replace
 
-from posthog.scopes.catalog import SLACK_DAILY_FOCUS_SCOPE
+from posthog.scopes.catalog import SLACK_USER_SCOPE
 from posthog.temporal.oauth import MCP_READ_SCOPES
 
 from products.tasks.backend.facade.profiles import (
@@ -80,7 +80,7 @@ DAILY_FOCUS = replace(
     network=NetworkPolicy(levels=(NetworkAccess.CUSTOM,)),
     # Reads, plus the Slack tools of the light run. A run that reads through the person's Slack MCP narrows this to
     # `read_only`.
-    mcp_scopes=[*MCP_READ_SCOPES, SLACK_DAILY_FOCUS_SCOPE],
+    mcp_scopes=[*MCP_READ_SCOPES, SLACK_USER_SCOPE],
     inactivity_minutes=5,
 )
 

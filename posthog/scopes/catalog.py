@@ -134,7 +134,7 @@ APIScopeObject = Literal[
     "signal_scout_report",
     "signal_scratchpad_internal",
     "signal_usage",
-    "slack_daily_focus",
+    "slack_user",
     "slack_run",
     "streamlit_app",
     "subscription",
@@ -169,7 +169,7 @@ MCP_BUILT_IN_AGENT_SCOPE = "mcp_builtin_agent:read"
 
 SLACK_RUN_SCOPE = "slack_run:read"
 
-SLACK_DAILY_FOCUS_SCOPE = "slack_daily_focus:read"
+SLACK_USER_SCOPE = "slack_user:read"
 
 SCOUT_MONITORING_RESULT_SCOPE = "signal_scout_monitoring:write"
 

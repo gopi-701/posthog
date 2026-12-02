@@ -3,7 +3,7 @@
 The agent calls these through PostHog MCP tools, and the server calls Slack with the user token of the person's Slack
 account link. The token never enters the sandbox. The run's own state names the Slack person, and the token's
 PostHog user must own that person's link, so a message that steers the agent cannot make it read another person's
-Slack. Only the daily focus run carries the `slack_daily_focus` scope, and the endpoints check it.
+Slack. Only the daily focus run carries the `slack_user` scope, and the endpoints check it.
 """
 
 from dataclasses import field
@@ -42,7 +42,7 @@ if TYPE_CHECKING:
 logger = structlog.get_logger(__name__)
 
 # The run state key that binds a daily focus run to one Slack person.
-RUN_STATE_KEY = "slack_daily_focus"
+RUN_STATE_KEY = "slack_user"
 # The link must hold this scope before the agent can read Slack with it.
 REQUIRED_USER_SCOPE = "search:read.public"
 # Slack allows about 10 search calls a minute for each user, and everyone in a timezone runs at the same time. The

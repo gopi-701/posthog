@@ -49250,15 +49250,15 @@
             "validators": []
         }
     },
-    "slack-daily-focus-search": {
-        "name": "slack-daily-focus-search",
+    "slack-user-search": {
+        "name": "slack-user-search",
         "kind": "http",
         "requires": [],
         "hooks": null,
         "uiApp": null,
         "request": {
             "method": "GET",
-            "path": "/api/projects/{project_id}/slack_daily_focus/search/",
+            "path": "/api/projects/{project_id}/slack_user/search/",
             "pathParams": [],
             "fallbacks": [],
             "query": [
@@ -49298,15 +49298,15 @@
             "validators": []
         }
     },
-    "slack-daily-focus-thread": {
-        "name": "slack-daily-focus-thread",
+    "slack-user-thread": {
+        "name": "slack-user-thread",
         "kind": "http",
         "requires": [],
         "hooks": null,
         "uiApp": null,
         "request": {
             "method": "GET",
-            "path": "/api/projects/{project_id}/slack_daily_focus/thread/",
+            "path": "/api/projects/{project_id}/slack_user/thread/",
             "pathParams": [],
             "fallbacks": [],
             "query": [

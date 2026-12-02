@@ -3,7 +3,7 @@ from posthog.api.routing import RouterRegistry
 from products.slack_app.backend.presentation.views import (
     SlackAppSettingsViewSet,
     SlackAppWorkspaceSetupViewSet,
-    SlackDailyFocusViewSet,
+    SlackUserViewSet,
 )
 
 
@@ -21,8 +21,8 @@ def register_routes(routers: RouterRegistry) -> None:
         ["team_id"],
     )
     routers.projects.register(
-        r"slack_daily_focus",
-        SlackDailyFocusViewSet,
-        "project_slack_daily_focus",
+        r"slack_user",
+        SlackUserViewSet,
+        "project_slack_user",
         ["team_id"],
     )

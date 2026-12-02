@@ -6,11 +6,11 @@ The person is {{ person }}. Look at Slack since {{ since }} ({{ zone }}). The me
 It never tells them about their own work, because they already know it.
 {% if light %}
 
-The Slack tools are the PostHog MCP tools `slack-daily-focus-search` and `slack-daily-focus-thread`. You have about 30
+The Slack tools are the PostHog MCP tools `slack-user-search` and `slack-user-thread`. You have about 30
 calls in total, so plan them:
 - Search with `after` set to {{ since_unix }}. Search for {{ person }} to find what mentions the person, then for words
   such as decision, incident, launch, blocked, question or review to find news in their channels.
-- Read a thread with `slack-daily-focus-thread` before you report on it, so you see its latest reply and its reactions.
+- Read a thread with `slack-user-thread` before you report on it, so you see its latest reply and its reactions.
   If that tool fails, use the context messages from the search and leave out what they do not show.
 {% endif %}{% if threads %}
 

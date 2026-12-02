@@ -22,10 +22,10 @@ import type {
     SlackAppSettingsApi,
     SlackAppWorkspaceSetupApi,
     SlackAppWorkspaceSetupRetrieveParams,
-    SlackDailyFocusSearchPageApi,
-    SlackDailyFocusSearchParams,
-    SlackDailyFocusThreadApi,
-    SlackDailyFocusThreadParams,
+    SlackUserSearchPageApi,
+    SlackUserSearchParams,
+    SlackUserThreadApi,
+    SlackUserThreadParams,
 } from './api.schemas'
 
 export const getSlackAppSettingsRetrieveUrl = (projectId: string, id: string) => {
@@ -241,7 +241,7 @@ export const slackAppWorkspaceSetupJoinChannelsCreate = async (
     })
 }
 
-export const getSlackDailyFocusSearchUrl = (projectId: string, params: SlackDailyFocusSearchParams) => {
+export const getSlackUserSearchUrl = (projectId: string, params: SlackUserSearchParams) => {
     const normalizedParams = new URLSearchParams()
 
     Object.entries(params || {}).forEach(([key, value]) => {
@@ -253,26 +253,26 @@ export const getSlackDailyFocusSearchUrl = (projectId: string, params: SlackDail
     const stringifiedParams = normalizedParams.toString()
 
     return stringifiedParams.length > 0
-        ? `/api/projects/${projectId}/slack_daily_focus/search/?${stringifiedParams}`
-        : `/api/projects/${projectId}/slack_daily_focus/search/`
+        ? `/api/projects/${projectId}/slack_user/search/?${stringifiedParams}`
+        : `/api/projects/${projectId}/slack_user/search/`
 }
 
 /**
- * Search the public channels, and the private channels the person allowed, of the person this daily focus run is for. Direct messages are never searched. Each page has at most 20 messages.
- * @summary Search the person's Slack for the daily focus
+ * Search the public channels, and the private channels the person allowed, of the person this run is for. Direct messages are never searched. Each page has at most 20 messages.
+ * @summary Search Slack as the person this run is for
  */
-export const slackDailyFocusSearch = async (
+export const slackUserSearch = async (
     projectId: string,
-    params: SlackDailyFocusSearchParams,
+    params: SlackUserSearchParams,
     options?: RequestInit
-): Promise<SlackDailyFocusSearchPageApi> => {
-    return apiMutator<SlackDailyFocusSearchPageApi>(getSlackDailyFocusSearchUrl(projectId, params), {
+): Promise<SlackUserSearchPageApi> => {
+    return apiMutator<SlackUserSearchPageApi>(getSlackUserSearchUrl(projectId, params), {
         ...options,
         method: 'GET',
     })
 }
 
-export const getSlackDailyFocusThreadUrl = (projectId: string, params: SlackDailyFocusThreadParams) => {
+export const getSlackUserThreadUrl = (projectId: string, params: SlackUserThreadParams) => {
     const normalizedParams = new URLSearchParams()
 
     Object.entries(params || {}).forEach(([key, value]) => {
@@ -284,20 +284,20 @@ export const getSlackDailyFocusThreadUrl = (projectId: string, params: SlackDail
     const stringifiedParams = normalizedParams.toString()
 
     return stringifiedParams.length > 0
-        ? `/api/projects/${projectId}/slack_daily_focus/thread/?${stringifiedParams}`
-        : `/api/projects/${projectId}/slack_daily_focus/thread/`
+        ? `/api/projects/${projectId}/slack_user/thread/?${stringifiedParams}`
+        : `/api/projects/${projectId}/slack_user/thread/`
 }
 
 /**
- * Read a whole thread with its reactions, as the person this daily focus run is for can see it. Returns 403 when the person's Slack account link does not allow channel history.
- * @summary Read a Slack thread for the daily focus
+ * Read a whole thread with its reactions, as the person this run is for can see it. Returns 403 when the person's Slack account link does not allow channel history.
+ * @summary Read a Slack thread as the person this run is for
  */
-export const slackDailyFocusThread = async (
+export const slackUserThread = async (
     projectId: string,
-    params: SlackDailyFocusThreadParams,
+    params: SlackUserThreadParams,
     options?: RequestInit
-): Promise<SlackDailyFocusThreadApi> => {
-    return apiMutator<SlackDailyFocusThreadApi>(getSlackDailyFocusThreadUrl(projectId, params), {
+): Promise<SlackUserThreadApi> => {
+    return apiMutator<SlackUserThreadApi>(getSlackUserThreadUrl(projectId, params), {
         ...options,
         method: 'GET',
     })

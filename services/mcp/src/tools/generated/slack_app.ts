@@ -5,22 +5,19 @@ import type { Schemas } from '@/api/generated'
 import * as orvalSchemas from '@/generated/slack_app/api'
 import type { Context, ToolBase, ZodObjectAny } from '@/tools/types'
 
-const SlackDailyFocusSearchSchema = () => {
-    const SlackDailyFocusSearchQueryParams = orvalSchemas.SlackDailyFocusSearchQueryParams()
-    return SlackDailyFocusSearchQueryParams
+const SlackUserSearchSchema = () => {
+    const SlackUserSearchQueryParams = orvalSchemas.SlackUserSearchQueryParams()
+    return SlackUserSearchQueryParams
 }
 
-const slackDailyFocusSearch = (): ToolBase<
-    ReturnType<typeof SlackDailyFocusSearchSchema>,
-    Schemas.SlackDailyFocusSearchPage
-> => ({
-    name: 'slack-daily-focus-search',
-    schema: SlackDailyFocusSearchSchema(),
-    handler: async (context: Context, params: z.infer<ReturnType<typeof SlackDailyFocusSearchSchema>>) => {
+const slackUserSearch = (): ToolBase<ReturnType<typeof SlackUserSearchSchema>, Schemas.SlackUserSearchPage> => ({
+    name: 'slack-user-search',
+    schema: SlackUserSearchSchema(),
+    handler: async (context: Context, params: z.infer<ReturnType<typeof SlackUserSearchSchema>>) => {
         const projectId = await context.stateManager.getProjectId()
-        const result = await context.api.request<Schemas.SlackDailyFocusSearchPage>({
+        const result = await context.api.request<Schemas.SlackUserSearchPage>({
             method: 'GET',
-            path: `/api/projects/${encodeURIComponent(String(projectId))}/slack_daily_focus/search/`,
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/slack_user/search/`,
             query: {
                 after: params.after,
                 cursor: params.cursor,
@@ -31,22 +28,19 @@ const slackDailyFocusSearch = (): ToolBase<
     },
 })
 
-const SlackDailyFocusThreadSchema = () => {
-    const SlackDailyFocusThreadQueryParams = orvalSchemas.SlackDailyFocusThreadQueryParams()
-    return SlackDailyFocusThreadQueryParams
+const SlackUserThreadSchema = () => {
+    const SlackUserThreadQueryParams = orvalSchemas.SlackUserThreadQueryParams()
+    return SlackUserThreadQueryParams
 }
 
-const slackDailyFocusThread = (): ToolBase<
-    ReturnType<typeof SlackDailyFocusThreadSchema>,
-    Schemas.SlackDailyFocusThread
-> => ({
-    name: 'slack-daily-focus-thread',
-    schema: SlackDailyFocusThreadSchema(),
-    handler: async (context: Context, params: z.infer<ReturnType<typeof SlackDailyFocusThreadSchema>>) => {
+const slackUserThread = (): ToolBase<ReturnType<typeof SlackUserThreadSchema>, Schemas.SlackUserThread> => ({
+    name: 'slack-user-thread',
+    schema: SlackUserThreadSchema(),
+    handler: async (context: Context, params: z.infer<ReturnType<typeof SlackUserThreadSchema>>) => {
         const projectId = await context.stateManager.getProjectId()
-        const result = await context.api.request<Schemas.SlackDailyFocusThread>({
+        const result = await context.api.request<Schemas.SlackUserThread>({
             method: 'GET',
-            path: `/api/projects/${encodeURIComponent(String(projectId))}/slack_daily_focus/thread/`,
+            path: `/api/projects/${encodeURIComponent(String(projectId))}/slack_user/thread/`,
             query: {
                 channel_id: params.channel_id,
                 ts: params.ts,
@@ -57,6 +51,6 @@ const slackDailyFocusThread = (): ToolBase<
 })
 
 export const GENERATED_TOOLS: Record<string, () => ToolBase<ZodObjectAny>> = {
-    'slack-daily-focus-search': slackDailyFocusSearch,
-    'slack-daily-focus-thread': slackDailyFocusThread,
+    'slack-user-search': slackUserSearch,
+    'slack-user-thread': slackUserThread,
 }

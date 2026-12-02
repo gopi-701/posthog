@@ -624,7 +624,7 @@ describe('OAUTH_SCOPES_SUPPORTED completeness', () => {
         'signal_scout_report:write',
         'signal_scratchpad_internal:read',
         'signal_scratchpad_internal:write',
-        'slack_daily_focus:read',
+        'slack_user:read',
     ])
 
     // OAuth-hidden scopes (generated from OAUTH_HIDDEN_SCOPE_OBJECTS in posthog/scopes/exposure.py)

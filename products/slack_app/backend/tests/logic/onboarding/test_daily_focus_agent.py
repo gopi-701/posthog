@@ -296,10 +296,10 @@ def test_the_agent_run_sends_one_dm_and_mounts_only_the_slack_mcp(
         "sandbox_cpu_cores": 2,
         "sandbox_memory_gb": 4,
         "slack_actor_user_id": user.id,
-        **({"slack_daily_focus": {"slack_team_id": SLACK_TEAM_ID, "slack_user_id": SLACK_USER_ID}} if light else {}),
+        **({"slack_user": {"slack_team_id": SLACK_TEAM_ID, "slack_user_id": SLACK_USER_ID}} if light else {}),
     }
-    assert ("slack_daily_focus:read" in context.posthog_mcp_scopes) is light
-    assert ("slack-daily-focus-search" in start.call_args.kwargs["prompt"]) is light
+    assert ("slack_user:read" in context.posthog_mcp_scopes) is light
+    assert ("slack-user-search" in start.call_args.kwargs["prompt"]) is light
     # Slack messages steer the run, so it never holds the person's GitHub credential. Without the Slack origin the AI
     # gateway refuses to fund the run.
     assert (context.model, context.github_access, context.interaction_origin) == (
