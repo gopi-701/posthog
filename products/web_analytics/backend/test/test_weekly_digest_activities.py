@@ -114,9 +114,18 @@ class TestBuildAndSendForOrg(_DigestTestBase):
         self.user.refresh_from_db()
         return (self.user.partial_notification_settings or {}).get(DIGEST_PROJECT_SETTING_KEY)
 
-    def test_first_run_enrolls_the_busiest_project_and_sends(self):
-        team_b = Team.objects.create(organization=self.organization, name="Team B")
-        self.visitors = {self.team.id: 10, team_b.id: 50}
+    @parameterized.expand(
+        [
+            ("the_most_visited_project_beats_a_busier_one", 0, "visited"),
+            ("equal_visits_fall_back_to_the_busiest_project", 1, "busiest"),
+        ]
+    )
+    def test_first_run_enrolls_one_project_and_sends(self, _name: str, busiest_visit_days: int, expected: str):
+        busiest = Team.objects.create(organization=self.organization, name="Busiest")
+        self.visitors = {self.team.id: 10, busiest.id: 50}
+        for days_ago in range(busiest_visit_days):
+            self._visit(busiest, days_ago=days_ago)
+        selected, other = (self.team, busiest) if expected == "visited" else (busiest, self.team)
 
         counts = _build_and_send_for_org(str(self.organization.id))
 
@@ -125,10 +134,10 @@ class TestBuildAndSendForOrg(_DigestTestBase):
         assert kwargs["subject"] == f"Web analytics weekly digest for {self.organization.name}"
         assert "_test_" not in kwargs["campaign_key"]
         self.mock_message.add_user_recipient.assert_called_once_with(self.user)
-        assert [s["team"].id for s in self._sections()] == [team_b.id]
-        assert kwargs["template_context"]["disabled_project_names"] == [self.team.name]
-        assert self._stored_selection() == {str(team_b.id): True}
-        assert self._built_team_ids() == {team_b.id}
+        assert [s["team"].id for s in self._sections()] == [selected.id]
+        assert kwargs["template_context"]["disabled_project_names"] == [other.name]
+        assert self._stored_selection() == {str(selected.id): True}
+        assert self._built_team_ids() == {selected.id}
 
     def test_org_level_opt_out_skips_without_querying(self):
         self.user.partial_notification_settings = {"web_analytics_weekly_digest": False}

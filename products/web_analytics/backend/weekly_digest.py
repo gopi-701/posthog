@@ -1,5 +1,5 @@
 import time
-from collections.abc import Callable, Collection, Iterable
+from collections.abc import Callable, Collection, Iterable, Mapping
 from datetime import datetime, timedelta
 from functools import partial
 from typing import TypeVar
@@ -586,18 +586,19 @@ def auto_select_project_for_user(
     user: User,
     visitor_counts: dict[int, int],
     *,
+    visit_days: Mapping[int, int],
     org_team_ids: Collection[int],
     persist: bool = True,
 ) -> bool:
-    """For users who have no WA digest project enabled in this organization, auto-select the project with the most visitors.
+    """For users who have no WA digest project enabled in this organization, auto-select the project they opened web analytics in on the most days, then the one with the most visitors.
 
     Returns True if settings were written to the database. The loaded user is updated in place.
     """
     return auto_select_digest_project(
         user=user,
-        team_data=visitor_counts,
+        team_data={team_id: (visit_days.get(team_id, 0), visitors) for team_id, visitors in visitor_counts.items()},
         setting_key=DIGEST_PROJECT_SETTING_KEY,
-        sort_key=lambda visitors: visitors,
+        sort_key=lambda ranking: ranking,
         persist=persist,
         org_team_ids=org_team_ids,
     )

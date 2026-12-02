@@ -161,6 +161,7 @@ class TestAutoSelectProjectForUser(APIBaseTest):
         return auto_select_project_for_user(
             self.user,
             {self.team.pk: 10, self.team_b.pk: 50},
+            visit_days={},
             org_team_ids=[self.team.pk, self.team_b.pk],
             persist=persist,
         )

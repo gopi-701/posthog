@@ -5,7 +5,7 @@ from itertools import batched
 
 from django.conf import settings
 from django.db import close_old_connections
-from django.db.models import Exists, OuterRef, QuerySet
+from django.db.models import Count, Exists, OuterRef, QuerySet
 from django.utils import timezone
 
 import structlog
@@ -141,6 +141,7 @@ def _resolve_recipient(
     accessible_team_ids: list[int],
     teams_by_id: dict[int, Team],
     visitor_counts: dict[int, int],
+    visit_days: dict[int, int],
     locks: dict[GovernedSetting, bool],
     dry_run: bool,
 ) -> _DigestRecipient | None:
@@ -150,6 +151,7 @@ def _resolve_recipient(
     weekly_digest.auto_select_project_for_user(
         user,
         {team_id: visitor_counts.get(team_id, 0) for team_id in accessible_team_ids},
+        visit_days=visit_days,
         org_team_ids=teams_by_id.keys(),
         persist=not dry_run,
     )
@@ -218,27 +220,32 @@ def _send_digest_email(
     return True
 
 
-def _audience_user_ids(memberships: Iterable[OrganizationMembership], team_ids: Collection[int]) -> set[int]:
+def _audience_visit_days(
+    memberships: Iterable[OrganizationMembership], team_ids: Collection[int]
+) -> dict[int, dict[int, int]]:
     org_team_keys = {str(team_id) for team_id in team_ids}
     active_users = [m.user for m in memberships if m.user.is_active]
-    with_selection = {
-        user.id
+    audience: dict[int, dict[int, int]] = {
+        user.id: {}
         for user in active_users
         if org_team_keys
         & ((user.partial_notification_settings or {}).get(weekly_digest.DIGEST_PROJECT_SETTING_KEY) or {}).keys()
     }
     visit_cutoff = timezone.now().date() - timedelta(days=AUDIENCE_VISIT_LOOKBACK_DAYS)
-    recent_visitors = set(
+    visit_rows = (
         WebAnalyticsVisit.objects.unscoped()
         .filter(
             team_id__in=team_ids,
-            user_id__in=[user.id for user in active_users if user.id not in with_selection],
+            user_id__in=[user.id for user in active_users if user.id not in audience],
             visit_date__gte=visit_cutoff,
         )
-        .values_list("user_id", flat=True)
-        .distinct()
+        .values("user_id", "team_id")
+        .annotate(visit_days=Count("id"))
+        .values_list("user_id", "team_id", "visit_days")
     )
-    return with_selection | recent_visitors
+    for user_id, team_id, visit_days in visit_rows:
+        audience.setdefault(user_id, {})[team_id] = visit_days
+    return audience
 
 
 def _build_and_send_for_org(
@@ -261,8 +268,8 @@ def _build_and_send_for_org(
         return counts
 
     memberships = list(OrganizationMembership.objects.prefetch_related("user").filter(organization_id=org.id))
-    audience_user_ids = _audience_user_ids(memberships, teams_by_id.keys())
-    targeted_memberships = [m for m in memberships if m.user_id in audience_user_ids]
+    visit_days_by_user = _audience_visit_days(memberships, teams_by_id.keys())
+    targeted_memberships = [m for m in memberships if m.user_id in visit_days_by_user]
     if not targeted_memberships:
         counts.skipped_reason = "no_targeted_memberships"
         return counts
@@ -293,6 +300,7 @@ def _build_and_send_for_org(
             accessible_team_ids=accessible_team_ids_by_user[membership.user_id],
             teams_by_id=teams_by_id,
             visitor_counts=visitor_counts,
+            visit_days=visit_days_by_user[membership.user_id],
             locks=locks_by_user.get(membership.user_id, {}),
             dry_run=dry_run,
         )
