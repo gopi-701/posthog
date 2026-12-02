@@ -60,6 +60,7 @@ SLACK_APP_LINK_SEARCH_SCOPES_FLAG = "slack-app-link-search-scopes"
 SLACK_APP_CONNECT_TOOL_FROM_CHAT_FLAG = "slack-app-connect-tool-from-chat"
 SLACK_APP_SLACK_MCP_FLAG = "slack-app-slack-mcp"
 SLACK_APP_DAILY_FOCUS_AGENT_FLAG = "slack-app-daily-focus-agent"
+SLACK_DAILY_FOCUS_AGENT_LIGHT_FLAG = "slack-daily-focus-agent-light"
 SLACK_APP_FRUSTRATION_GIF_FLAG = "slack-app-frustration-gif"
 SLACK_APP_WEB_SETTINGS_FLAG = "slack-app-web-settings"
 SLACK_APP_CHATGPT_APPS_FLAG = "slack-app-chatgpt-apps"
@@ -300,6 +301,17 @@ def is_slack_app_daily_focus_enabled(integration: IntegrationRecord, distinct_id
         SLACK_APP_DAILY_FOCUS_AGENT_FLAG,
         integration,
         failure_log_key="slack_app_daily_focus_agent_feature_flag_check_failed",
+        distinct_id=distinct_id,
+    )
+
+
+def is_slack_daily_focus_agent_light_enabled(integration: IntegrationRecord, distinct_id: str | None) -> bool:
+    """The daily focus agent reads Slack through PostHog MCP tools that call Slack with the user token of the
+    person's account link, instead of through the person's Slack MCP."""
+    return _workspace_flag_enabled(
+        SLACK_DAILY_FOCUS_AGENT_LIGHT_FLAG,
+        integration,
+        failure_log_key="slack_daily_focus_agent_light_feature_flag_check_failed",
         distinct_id=distinct_id,
     )
 

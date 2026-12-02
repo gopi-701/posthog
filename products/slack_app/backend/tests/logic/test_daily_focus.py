@@ -168,28 +168,49 @@ def test_an_agent_run_is_counted_once_with_its_final_outcome(workspace_integrati
 
 
 @pytest.mark.parametrize(
-    "linked, slack_mcp, daily_flag, link_flags, expected",
+    "linked, slack_mcp, daily_flag, link_flags, light, user_scopes, expected",
     [
-        (True, True, True, True, DailyFocusAccess.READY),
-        (True, False, True, True, DailyFocusAccess.RELINK),
+        (True, True, True, True, False, "users:read", DailyFocusAccess.READY),
+        (True, False, True, True, False, "users:read", DailyFocusAccess.RELINK),
         # A new link asks for no Slack MCP scopes, so it would not connect one and there is nothing to prompt.
-        (True, False, True, False, DailyFocusAccess.NONE),
-        (True, True, False, True, DailyFocusAccess.NONE),
-        (False, True, True, True, DailyFocusAccess.NONE),
+        (True, False, True, False, False, "users:read", DailyFocusAccess.NONE),
+        (True, True, False, True, False, "users:read", DailyFocusAccess.NONE),
+        (False, True, True, True, False, "users:read", DailyFocusAccess.NONE),
+        # The light run reads with the link's own token, so a working Slack MCP neither helps nor is needed.
+        (True, False, True, True, True, "search:read.public", DailyFocusAccess.READY),
+        (True, True, True, True, True, "users:read", DailyFocusAccess.RELINK),
     ],
-    ids=["slack mcp works", "needs relink", "relink would not help", "flag off", "not linked"],
+    ids=[
+        "slack mcp works",
+        "needs relink",
+        "relink would not help",
+        "flag off",
+        "not linked",
+        "light reads with the link",
+        "light link lacks search",
+    ],
 )
 @pytest.mark.django_db
 def test_daily_focus_access_tells_a_relink_from_no_access(
-    org_team_user, workspace_integration, link_user, linked, slack_mcp, daily_flag, link_flags, expected
+    org_team_user,
+    workspace_integration,
+    link_user,
+    linked,
+    slack_mcp,
+    daily_flag,
+    link_flags,
+    light,
+    user_scopes,
+    expected,
 ) -> None:
     _, _, user = org_team_user
     if linked:
-        link_user(user, user_scopes="users:read")
+        link_user(user, user_scopes=user_scopes)
     flags = {
         "slack-app-daily-focus-agent": daily_flag,
         "slack-app-link-search-scopes": link_flags,
         "slack-app-slack-mcp": True,
+        "slack-daily-focus-agent-light": light,
     }
 
     with (

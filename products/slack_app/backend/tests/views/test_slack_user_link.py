@@ -101,9 +101,11 @@ class TestAuthorizeView:
         assert "response_type=code" in location
         assert "user_scope" not in location
 
-    @pytest.mark.parametrize("slack_mcp", [True, False])
+    @pytest.mark.parametrize(
+        "slack_mcp, light", [(True, False), (False, False), (False, True)], ids=["slack mcp", "search", "light"]
+    )
     def test_search_scopes_flag_asks_for_user_scopes_on_the_invite_workspace(
-        self, slack_mcp: bool, logged_in_client, workspace_integration
+        self, slack_mcp: bool, light: bool, logged_in_client, workspace_integration
     ):
         client, _ = logged_in_client
         token = InviteToken(
@@ -118,6 +120,10 @@ class TestAuthorizeView:
             patch(
                 "products.slack_app.backend.views.slack_user_link.is_slack_app_slack_mcp_enabled",
                 return_value=slack_mcp,
+            ),
+            patch(
+                "products.slack_app.backend.views.slack_user_link.is_slack_daily_focus_agent_light_enabled",
+                return_value=light,
             ),
             patch(
                 "products.slack_app.backend.views.slack_user_link.slack_mcp_user_scopes",
@@ -138,6 +144,8 @@ class TestAuthorizeView:
             assert set(user_scopes) == {"channels:history", "search:read.public"}
         else:
             assert {"search:read.public", "search:read.im", "users:read.email"} <= set(user_scopes)
+            # The light agent's thread tool reads channel history with this token.
+            assert ({"channels:history", "groups:history"} <= set(user_scopes)) is light
         assert len(user_scopes) == len(set(user_scopes))
         state = CallbackState.decode(params["state"][0])
         assert state is not None and state.search_scopes is True

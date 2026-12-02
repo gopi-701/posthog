@@ -1,8 +1,10 @@
 """The work focus as one agent run, after the account link and then every workday.
 
-The agent reads Slack through the person's own Slack MCP, so it sees what the person can see, not only the channels
-the bot is in. Every message it reads is untrusted input. The run mounts only that server, and the MCP Store answers
-the run's token for that connection alone. The Slack MCP token holds read scopes only, and the sandbox reaches
+The agent reads Slack with the person's own access, so it sees what the person can see, not only the channels the bot
+is in. Every message it reads is untrusted input. By default the run mounts only the person's Slack MCP, and the MCP
+Store answers the run's token for that connection alone. Behind `slack-daily-focus-agent-light` the run mounts no
+Slack MCP: it reads Slack through PostHog MCP tools, and the server calls Slack with the user token of the person's
+account link (see `logic/daily_focus_slack.py`). Both tokens hold read scopes only, and the sandbox reaches
 infrastructure hosts only and holds no GitHub credential. The agent answers once, validated against
 `DailyFocusAgentOutput`, and the code below checks that answer again before it renders the DM.
 """
@@ -30,8 +32,10 @@ from products.slack_app.backend.feature_flags import (
     is_slack_app_daily_focus_enabled,
     is_slack_app_link_search_scopes_enabled,
     is_slack_app_slack_mcp_enabled,
+    is_slack_daily_focus_agent_light_enabled,
 )
 from products.slack_app.backend.logic.daily_focus import DailyFocusAccess, person_zone, resolve_daily_focus
+from products.slack_app.backend.logic.daily_focus_slack import REQUIRED_USER_SCOPE, RUN_STATE_KEY
 from products.slack_app.backend.logic.onboarding.step import OnboardingContext
 from products.slack_app.backend.logic.onboarding.work_focus import (
     AGENT_STARTED,
@@ -50,6 +54,7 @@ from products.slack_app.backend.logic.onboarding.work_focus import (
 )
 from products.slack_app.backend.services.slack_messages import normalize_labeled_mentions_to_bare
 from products.slack_app.backend.services.slack_settings import resolve_onboarding, update_onboarding
+from products.slack_app.backend.services.slack_user_oauth import linked_user_token
 from products.slack_app.backend.services.workspace_integrations import WorkspaceIntegration
 from products.slack_app.backend.task_profiles import DAILY_FOCUS
 from products.tasks.backend.facade.agents import CustomPromptSandboxContext, MultiTurnSession
@@ -112,8 +117,8 @@ class DailyFocusAgentOutput(BaseModel):
 
 
 def agent_owner_id(integration: WorkspaceIntegration, slack_user_id: str) -> int | None:
-    """The PostHog user the run acts as and whose Slack MCP it mounts, when the flag is on for them and their Slack
-    MCP works. None when the person gets no work focus."""
+    """The PostHog user the run acts as and whose Slack access it reads with, when the flag is on for them and the
+    agent can read their Slack. None when the person gets no work focus."""
     access, owner_id = _agent_owner(integration, slack_user_id)
     return owner_id if access is DailyFocusAccess.READY else None
 
@@ -130,6 +135,14 @@ def _agent_owner(integration: WorkspaceIntegration, slack_user_id: str) -> tuple
     user = OnboardingContext(integration=integration, slack_user_id=slack_user_id).posthog_user
     if user is None or not is_slack_app_daily_focus_enabled(integration, user.distinct_id):
         return DailyFocusAccess.NONE, None
+    if is_slack_daily_focus_agent_light_enabled(integration, user.distinct_id):
+        token = linked_user_token(slack_user_id=slack_user_id, slack_team_id=integration.integration_id)
+        if token is not None and token.user_distinct_id == user.distinct_id and REQUIRED_USER_SCOPE in token.scopes:
+            return DailyFocusAccess.READY, user.id
+        # A new account link asks for the search scopes only while this gate is on.
+        if is_slack_app_link_search_scopes_enabled(integration, user.distinct_id):
+            return DailyFocusAccess.RELINK, None
+        return DailyFocusAccess.NONE, None
     if _slack_mcp(integration, slack_user_id, user.id):
         return DailyFocusAccess.READY, user.id
     # A new account link connects the Slack MCP only while both gates are on, and never fixes a connection with its
@@ -141,6 +154,11 @@ def _agent_owner(integration: WorkspaceIntegration, slack_user_id: str) -> tuple
     ):
         return DailyFocusAccess.RELINK, None
     return DailyFocusAccess.NONE, None
+
+
+def _reads_through_link(integration: WorkspaceIntegration, slack_user_id: str) -> bool:
+    user = OnboardingContext(integration=integration, slack_user_id=slack_user_id).posthog_user
+    return user is not None and is_slack_daily_focus_agent_light_enabled(integration, user.distinct_id)
 
 
 def _slack_mcp(integration: WorkspaceIntegration, slack_user_id: str, owner_id: int) -> str | None:
@@ -350,9 +368,12 @@ def _agent_focus(
     owner_id = agent_owner_id(integration, slack_user_id)
     if owner_id is None:
         return None
-    installation_id = _slack_mcp(integration, slack_user_id, owner_id)
-    if installation_id is None:
-        return None
+    if _reads_through_link(integration, slack_user_id):
+        installation_id = None
+    else:
+        installation_id = _slack_mcp(integration, slack_user_id, owner_id)
+        if installation_id is None:
+            return None
     output = asyncio.run(_ask_agent(integration, slack_user_id, owner_id, installation_id, since=since, zone=zone))
     return to_work_focus(output, slack_user_id, workspace_host=workspace_host(integration))
 
@@ -361,18 +382,24 @@ async def _ask_agent(
     integration: WorkspaceIntegration,
     slack_user_id: str,
     owner_id: int,
-    installation_id: str,
+    installation_id: str | None,
     *,
     since: datetime,
     zone: ZoneInfo,
 ) -> DailyFocusAgentOutput:
-    prompt = render_prompt(slack_user_id, since=since, zone=zone)
+    """`installation_id` names the person's Slack MCP. None runs the light agent, which mounts no Slack MCP."""
+    light = installation_id is None
+    prompt = render_prompt(slack_user_id, since=since, zone=zone, light=light)
+    # The light run's state names the Slack person, so the Slack tools read that person's Slack and nobody else's.
+    slack_binding = (
+        {RUN_STATE_KEY: {"slack_team_id": integration.integration_id, "slack_user_id": slack_user_id}} if light else {}
+    )
     session, output = await MultiTurnSession.start(
         prompt=prompt,
         context=CustomPromptSandboxContext(
             team_id=integration.team_id,
             user_id=owner_id,
-            posthog_mcp_scopes="read_only",
+            posthog_mcp_scopes=DAILY_FOCUS.mcp_scopes if light else "read_only",
             model=AGENT_MODEL,
             runtime_adapter=AGENT_RUNTIME_ADAPTER,
             # Slack messages steer the run and it has no repository work, so it gets no GitHub credential at all.
@@ -387,13 +414,15 @@ async def _ask_agent(
         ai_stage="slack_app_daily_focus",
         max_poll_seconds=AGENT_POLL_SECONDS,
         mcp_credential_owner_id=owner_id,
-        # The loop connector snapshot: the run mounts the person's Slack MCP and none of their other connections.
+        # The loop connector snapshot: the run mounts the person's Slack MCP, or nothing on the light run, and none of
+        # their other connections.
         before_task_dispatch=lambda _run_id: {
-            "config_snapshot": {"connectors": {"mcp_installation_ids": [installation_id]}},
+            "config_snapshot": {"connectors": {"mcp_installation_ids": [] if light else [installation_id]}},
             "sandbox_cpu_cores": AGENT_CPU_CORES,
             "sandbox_memory_gb": AGENT_MEMORY_GB,
             # A Slack run's credentials go to the recorded actor, never a fallback, so name the owner.
             **slack_actor_state_updates(user_id=owner_id),
+            **slack_binding,
         },
         output_schema=DailyFocusAgentOutput.model_json_schema(),
     )
@@ -403,9 +432,11 @@ async def _ask_agent(
         await session.end()
 
 
-def render_prompt(slack_user_id: str, *, since: datetime, zone: ZoneInfo, threads: str | None = None) -> str:
+def render_prompt(
+    slack_user_id: str, *, since: datetime, zone: ZoneInfo, threads: str | None = None, light: bool = False
+) -> str:
     """The run's prompt. `threads` puts the Slack threads in the prompt in place of the Slack tools, so the eval
-    grades this prompt without a Slack workspace."""
+    grades this prompt without a Slack workspace. `light` names the PostHog MCP tools that read Slack."""
     return _prompt_template().render(
         person=f"<@{slack_user_id}>",
         since=since.astimezone(zone).strftime("%A %H:%M"),
@@ -413,6 +444,8 @@ def render_prompt(slack_user_id: str, *, since: datetime, zone: ZoneInfo, thread
         max_items_per_section=MAX_ITEMS_PER_SECTION,
         max_suggestions=MAX_SUGGESTIONS,
         threads=threads,
+        light=light,
+        since_unix=int(since.timestamp()),
     )
 
 

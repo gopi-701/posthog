@@ -254,15 +254,18 @@ def test_a_daily_run_hands_the_person_to_the_agent_workflow(org_team_user, link_
 
 
 @pytest.mark.parametrize(
-    "answer, expected",
+    "answer, expected, light",
     [
-        (DailyFocusAgentOutput(intro="👀 Release day.", suggestions=[_offer(1)]), "sent"),
-        (DailyFocusAgentOutput(intro="👀 Quiet."), "nothing_actionable"),
+        (DailyFocusAgentOutput(intro="👀 Release day.", suggestions=[_offer(1)]), "sent", False),
+        (DailyFocusAgentOutput(intro="👀 Quiet."), "nothing_actionable", False),
+        (DailyFocusAgentOutput(intro="👀 Release day.", suggestions=[_offer(1)]), "sent", True),
     ],
-    ids=["sends once", "quiet day"],
+    ids=["sends once", "quiet day", "light run"],
 )
 @pytest.mark.django_db
-def test_the_agent_run_sends_one_dm_and_mounts_only_the_slack_mcp(answer, expected, org_team_user, link_user) -> None:
+def test_the_agent_run_sends_one_dm_and_mounts_only_the_slack_mcp(
+    answer, expected, light, org_team_user, link_user
+) -> None:
     _, team, user = org_team_user
     integration = _install(team)
     link_user(user, user_scopes="users:read")
@@ -272,6 +275,7 @@ def test_the_agent_run_sends_one_dm_and_mounts_only_the_slack_mcp(answer, expect
     with (
         patch(f"{AGENT}.agent_owner_id", return_value=user.id),
         patch(f"{AGENT}.slack_mcp_installation_id", return_value="slack-installation"),
+        patch(f"{AGENT}.is_slack_daily_focus_agent_light_enabled", return_value=light),
         patch(f"{AGENT}.MultiTurnSession.start", new=AsyncMock(return_value=(session, answer))) as start,
         patch(f"{WORK_FOCUS}.SlackIntegration") as bot,
         patch(f"{AGENT}.SlackIntegration") as workspace,
@@ -284,14 +288,18 @@ def test_the_agent_run_sends_one_dm_and_mounts_only_the_slack_mcp(answer, expect
 
     assert first == expected
     dispatch_state = start.call_args.kwargs["before_task_dispatch"]("run-id")
-    # Only the Slack MCP, on a small box, with the owner as the run's Slack actor.
+    context = start.call_args.kwargs["context"]
+    # Only the Slack MCP, on a small box, with the owner as the run's Slack actor. The light run mounts no connection,
+    # names its Slack person for the Slack tools, and only its token can call them.
     assert dispatch_state == {
-        "config_snapshot": {"connectors": {"mcp_installation_ids": ["slack-installation"]}},
+        "config_snapshot": {"connectors": {"mcp_installation_ids": [] if light else ["slack-installation"]}},
         "sandbox_cpu_cores": 2,
         "sandbox_memory_gb": 4,
         "slack_actor_user_id": user.id,
+        **({"slack_daily_focus": {"slack_team_id": SLACK_TEAM_ID, "slack_user_id": SLACK_USER_ID}} if light else {}),
     }
-    context = start.call_args.kwargs["context"]
+    assert ("slack_daily_focus:read" in context.posthog_mcp_scopes) is light
+    assert ("slack-daily-focus-search" in start.call_args.kwargs["prompt"]) is light
     # Slack messages steer the run, so it never holds the person's GitHub credential. Without the Slack origin the AI
     # gateway refuses to fund the run.
     assert (context.model, context.github_access, context.interaction_origin) == (

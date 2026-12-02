@@ -128181,6 +128181,92 @@ export namespace Schemas {
       has_more?: boolean;
     }
 
+    export interface SlackDailyFocusContextMessage {
+      /**
+         * Slack ID of the person who posted the message.
+         * @nullable
+         */
+      user_id: string | null;
+      /** Slack timestamp of the message. */
+      ts: string;
+      /** Message text, cut at 2,000 characters. */
+      text: string;
+    }
+
+    export interface SlackDailyFocusMessage {
+      /** Slack ID of the channel the message is in. */
+      channel_id: string;
+      /**
+         * Channel name, without the leading #.
+         * @nullable
+         */
+      channel_name: string | null;
+      /**
+         * Slack ID of the person who posted the message.
+         * @nullable
+         */
+      author_user_id: string | null;
+      /** Whether an app or a bot posted the message. */
+      author_is_bot: boolean;
+      /** Slack timestamp of the message. Give it to slack-daily-focus-thread with the channel ID. */
+      ts: string;
+      /** Message text, cut at 2,000 characters. */
+      text: string;
+      /**
+         * Slack link to the message.
+         * @nullable
+         */
+      permalink: string | null;
+      /** Messages just before this one. In a thread, only messages of that thread. Only top results have them. */
+      context_before: SlackDailyFocusContextMessage[];
+      /** Messages just after this one. In a thread, only messages of that thread. Only top results have them. */
+      context_after: SlackDailyFocusContextMessage[];
+    }
+
+    export interface SlackDailyFocusReaction {
+      /** Emoji name of the reaction, without colons. */
+      name: string;
+      /** Slack IDs of people who reacted. Slack can list fewer than count. */
+      user_ids: string[];
+      /** How many people reacted with this emoji. */
+      count: number;
+    }
+
+    export interface SlackDailyFocusSearchPage {
+      /** Matching messages, newest first. */
+      messages: SlackDailyFocusMessage[];
+      /**
+         * Cursor for the next page, or null when there are no more results.
+         * @nullable
+         */
+      next_cursor: string | null;
+    }
+
+    export interface SlackDailyFocusThreadMessage {
+      /**
+         * Slack ID of the person who posted the message.
+         * @nullable
+         */
+      user_id: string | null;
+      /** Whether an app or a bot posted the message. */
+      is_bot: boolean;
+      /** Slack timestamp of the message. */
+      ts: string;
+      /** Message text, cut at 2,000 characters. */
+      text: string;
+      /** Emoji reactions on the message. */
+      reactions: SlackDailyFocusReaction[];
+    }
+
+    export interface SlackDailyFocusThread {
+      /** Slack ID of the channel. */
+      channel_id: string;
+      /** The thread's root message and its replies, oldest first. */
+      messages: SlackDailyFocusThreadMessage[];
+      /** Whether the thread has more replies than the 100 returned. */
+      has_more: boolean;
+    }
+
     export interface SlackScoutChannel {
       /** The Slack channel id, which is also the name of its warehouse schema. */
       id: string;
@@ -159858,6 +159944,43 @@ export namespace Schemas {
       SlackPage: 'slack_page',
       Other: 'other',
     } as const;
+
+    export type SlackDailyFocusSearchParams = {
+    /**
+     * Unix timestamp in seconds. Only messages posted after this time are returned.
+     * @minimum 0
+     */
+    after?: number;
+    /**
+     * The next_cursor value of the previous page. Leave it out for the first page.
+     * @minLength 1
+     * @maxLength 500
+     */
+    cursor?: string;
+    /**
+     * What to search for in Slack. A `<@U…>` mention finds messages that mention that person. Words find messages about them, by meaning and by keyword.
+     * @minLength 1
+     * @maxLength 500
+     */
+    query: string;
+    };
+
+    export type SlackDailyFocusThreadParams = {
+    /**
+     * Slack ID of the channel, as a search result gives it.
+     * @minLength 1
+     * @maxLength 40
+     * @pattern ^[CG][A-Z0-9]+$
+     */
+    channel_id: string;
+    /**
+     * Slack timestamp of any message in the thread, as a search result gives it.
+     * @minLength 1
+     * @maxLength 32
+     * @pattern ^\d+\.\d+$
+     */
+    ts: string;
+    };
 
     export type StreamlitAppsListParams = {
     /**

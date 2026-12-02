@@ -22,6 +22,10 @@ import type {
     SlackAppSettingsApi,
     SlackAppWorkspaceSetupApi,
     SlackAppWorkspaceSetupRetrieveParams,
+    SlackDailyFocusSearchPageApi,
+    SlackDailyFocusSearchParams,
+    SlackDailyFocusThreadApi,
+    SlackDailyFocusThreadParams,
 } from './api.schemas'
 
 export const getSlackAppSettingsRetrieveUrl = (projectId: string, id: string) => {
@@ -234,5 +238,67 @@ export const slackAppWorkspaceSetupJoinChannelsCreate = async (
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...options?.headers },
         body: JSON.stringify(slackAppJoinChannelsApi),
+    })
+}
+
+export const getSlackDailyFocusSearchUrl = (projectId: string, params: SlackDailyFocusSearchParams) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/projects/${projectId}/slack_daily_focus/search/?${stringifiedParams}`
+        : `/api/projects/${projectId}/slack_daily_focus/search/`
+}
+
+/**
+ * Search the public channels, and the private channels the person allowed, of the person this daily focus run is for. Direct messages are never searched. Each page has at most 20 messages.
+ * @summary Search the person's Slack for the daily focus
+ */
+export const slackDailyFocusSearch = async (
+    projectId: string,
+    params: SlackDailyFocusSearchParams,
+    options?: RequestInit
+): Promise<SlackDailyFocusSearchPageApi> => {
+    return apiMutator<SlackDailyFocusSearchPageApi>(getSlackDailyFocusSearchUrl(projectId, params), {
+        ...options,
+        method: 'GET',
+    })
+}
+
+export const getSlackDailyFocusThreadUrl = (projectId: string, params: SlackDailyFocusThreadParams) => {
+    const normalizedParams = new URLSearchParams()
+
+    Object.entries(params || {}).forEach(([key, value]) => {
+        if (value !== undefined) {
+            normalizedParams.append(key, value === null ? 'null' : String(value))
+        }
+    })
+
+    const stringifiedParams = normalizedParams.toString()
+
+    return stringifiedParams.length > 0
+        ? `/api/projects/${projectId}/slack_daily_focus/thread/?${stringifiedParams}`
+        : `/api/projects/${projectId}/slack_daily_focus/thread/`
+}
+
+/**
+ * Read a whole thread with its reactions, as the person this daily focus run is for can see it. Returns 403 when the person's Slack account link does not allow channel history.
+ * @summary Read a Slack thread for the daily focus
+ */
+export const slackDailyFocusThread = async (
+    projectId: string,
+    params: SlackDailyFocusThreadParams,
+    options?: RequestInit
+): Promise<SlackDailyFocusThreadApi> => {
+    return apiMutator<SlackDailyFocusThreadApi>(getSlackDailyFocusThreadUrl(projectId, params), {
+        ...options,
+        method: 'GET',
     })
 }

@@ -50,6 +50,7 @@ from products.slack_app.backend.feature_flags import (
     is_slack_app_link_search_scopes_enabled,
     is_slack_app_oauth_enabled,
     is_slack_app_slack_mcp_enabled,
+    is_slack_daily_focus_agent_light_enabled,
 )
 from products.slack_app.backend.logic.onboarding.dispatch import request_onboarding
 from products.slack_app.backend.logic.onboarding.invite_request import post_org_mismatch_message
@@ -160,6 +161,7 @@ def slack_user_link_authorize(request: HttpRequest) -> HttpResponse:
             mcp_user_scopes=slack_mcp_user_scopes(invite.posthog_team_id, posthog_user.id)
             if search_scopes and is_slack_app_slack_mcp_enabled(workspace_integration, posthog_user.distinct_id)
             else (),
+            thread_scopes=is_slack_daily_focus_agent_light_enabled(workspace_integration, posthog_user.distinct_id),
         )
     except SlackUserOAuthError:
         logger.exception("slack_app_user_link_authorize_misconfigured")
