@@ -204,7 +204,9 @@ _REFERENCE = "op://General/Modal Development Token/MODAL_TOKEN_SECRET"
         ("gateway_url", _set(SANDBOX_AI_GATEWAY_URL="https://gateway.us.posthog.com"), "fail", "hogli tasks:setup"),
         ("gateway_url", _drop("SANDBOX_AI_GATEWAY_URL"), "fail", "hogli tasks:setup"),
         ("gateway_products", _set(), "pass", None),
-        ("gateway_products", _set(SANDBOX_AI_GATEWAY_PRODUCTS="slack_app"), "fail", "hogli tasks:setup"),
+        ("gateway_products", _set(SANDBOX_AI_GATEWAY_PRODUCTS="*"), "pass", None),
+        ("gateway_products", _set(SANDBOX_AI_GATEWAY_PRODUCTS="slack_app"), "fail", doctor.PRODUCTS_FIX),
+        ("gateway_products", _drop("SANDBOX_AI_GATEWAY_PRODUCTS"), "fail", "hogli tasks:setup"),
         ("dev_token", _set(), "pass", None),
         ("dev_token", _drop("SANDBOX_AI_GATEWAY_DEV_TOKEN"), "fail", "hogli tasks:setup"),
         ("dev_token", _set(SANDBOX_AI_GATEWAY_DEV_TOKEN="sk-ant-other"), "fail", "hogli tasks:setup --refresh-token"),
@@ -378,7 +380,7 @@ def test_mask_secret(value: str, masked: str) -> None:
 
 def test_json_shape_lists_each_fix_once(stack: Stack) -> None:
     stack.env_local["SANDBOX_PROVIDER"] = "docker"
-    stack.env_local["SANDBOX_AI_GATEWAY_PRODUCTS"] = "slack_app"
+    stack.env_local["SANDBOX_AI_GATEWAY_URL"] = "https://gateway.us.posthog.com"
     report = json.loads(stack.run("--json").stdout)
     assert set(report) == {"ok", "checks", "fixes"}
     assert report["ok"] is False

@@ -52,6 +52,7 @@ NGROK_MARKER = "ngrok"
 
 SETUP_FIX = "hogli tasks:setup"
 REFRESH_FIX = "hogli tasks:setup --refresh-token"
+PRODUCTS_FIX = f"hogli tasks:setup --products '*' (or add {GATEWAY_PRODUCT} to your list)"
 FUNNEL_FIX = "hogli tasks:funnel up"
 RESTART_FIX = f"re-activate flox, then run `{_shared.RESTART_COMMAND}`"
 REACTIVATE_FIX = "re-activate flox"
@@ -359,10 +360,14 @@ def check_gateway_url(env: Env) -> Result:
 
 def check_gateway_products(env: Env) -> Result:
     products = _shared.product_entries(env.get("SANDBOX_AI_GATEWAY_PRODUCTS"))
+    if products == [_shared.ALL_PRODUCTS]:
+        return Result("gateway_products", "pass", f"{_shared.ALL_PRODUCTS} (every product)")
     if GATEWAY_PRODUCT in products:
         return Result("gateway_products", "pass", ",".join(products))
-    reason = f"SANDBOX_AI_GATEWAY_PRODUCTS does not include {GATEWAY_PRODUCT}"
-    return Result("gateway_products", "fail", reason, SETUP_FIX)
+    if not products:
+        return Result("gateway_products", "fail", "SANDBOX_AI_GATEWAY_PRODUCTS is unset", SETUP_FIX)
+    reason = f"SANDBOX_AI_GATEWAY_PRODUCTS is an explicit list without {GATEWAY_PRODUCT}"
+    return Result("gateway_products", "fail", reason, PRODUCTS_FIX)
 
 
 def check_dev_token(env: Env, now: datetime) -> Result:
