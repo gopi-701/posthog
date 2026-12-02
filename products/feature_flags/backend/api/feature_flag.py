@@ -3110,6 +3110,11 @@ class FeatureFlagSerializer(
                     # would revert the tags of another writer.
                     saved_instance = super(TaggedItemSerializerMixin, self).update(locked_instance, validated_data)
                     self._attempt_set_tags(validated_data.get("tags"), saved_instance)
+                    # This write runs under the row lock. No other save can change the contexts between the
+                    # stale-write check and this write. The check removes unchanged contexts from validated_data.
+                    # A stale save therefore never writes back contexts that another writer changed.
+                    if evaluation_contexts is not None:
+                        self._attempt_set_evaluation_contexts(evaluation_contexts, saved_instance)
 
                 # The write landed on the locked row, which is a different object from the one
                 # the caller handed us. A caller that keeps its own reference and re-serializes
@@ -3123,11 +3128,6 @@ class FeatureFlagSerializer(
         # Continue with the update outside of the transaction. This is an intentional choice
         # to avoid deadlocks. Not to mention, before making the concurrency changes, these
         # updates were already occurring outside of a transaction.
-
-        # The stale-write check removes unchanged contexts from validated_data. A stale save therefore never
-        # writes back contexts that another writer changed.
-        if evaluation_contexts is not None:
-            self._attempt_set_evaluation_contexts(evaluation_contexts, instance)
 
         analytics_dashboards = validated_data.pop("analytics_dashboards", None)
 
