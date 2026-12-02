@@ -1015,6 +1015,9 @@ class EvaluationContextSerializerMixin(serializers.Serializer):
         if not self._is_evaluation_contexts_feature_enabled():
             return
 
+        self._write_evaluation_contexts(evaluation_contexts, obj)
+
+    def _write_evaluation_contexts(self, evaluation_contexts, obj):
         from products.feature_flags.backend.models.evaluation_context import (
             EvaluationContext,
             FeatureFlagEvaluationContext,
@@ -2952,6 +2955,10 @@ class FeatureFlagSerializer(
         )
         rollback_input.is_valid(raise_exception=True)
         rollback_change: ExposureChange | None = None
+        # The gate check can call the flags service. It runs before the row lock to keep that call out of the lock.
+        # With the gate off, the contexts are never written, and the stale-write check does not compare them either.
+        if "evaluation_contexts" in validated_data and not self._is_evaluation_contexts_feature_enabled():
+            validated_data.pop("evaluation_contexts")
 
         if "deleted" in validated_data and validated_data["deleted"] is True:
             # Check for linked early access features
@@ -3110,11 +3117,10 @@ class FeatureFlagSerializer(
                     # would revert the tags of another writer.
                     saved_instance = super(TaggedItemSerializerMixin, self).update(locked_instance, validated_data)
                     self._attempt_set_tags(validated_data.get("tags"), saved_instance)
-                    # This write runs under the row lock. No other save can change the contexts between the
-                    # stale-write check and this write. The check removes unchanged contexts from validated_data.
-                    # A stale save therefore never writes back contexts that another writer changed.
+                    # The stale-write check drops only the contexts that are unchanged under this lock. The write
+                    # therefore stays under the lock.
                     if evaluation_contexts is not None:
-                        self._attempt_set_evaluation_contexts(evaluation_contexts, saved_instance)
+                        self._write_evaluation_contexts(evaluation_contexts, saved_instance)
 
                 # The write landed on the locked row, which is a different object from the one
                 # the caller handed us. A caller that keeps its own reference and re-serializes
