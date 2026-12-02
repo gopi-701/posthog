@@ -29,6 +29,7 @@ FUNNEL_API_PORT = 443
 FUNNEL_MCP_PORT = 10000
 DEVBOX_API_PORT = 28011
 DEVBOX_MCP_PORT = 28787
+DEVBOX_FORWARD_PORTS = (DEVBOX_API_PORT, DEVBOX_MCP_PORT)
 PROBE_TIMEOUT_SECONDS = 10
 PROBE_AUTHORIZATION = "Bearer hogli-tasks-funnel-probe"
 MODAL_KEYS = ("MODAL_TOKEN_ID", "MODAL_TOKEN_SECRET")
@@ -119,11 +120,7 @@ def token_refresh_reason(current: str | None, refresh_token: bool) -> str | None
         return "--refresh-token was passed"
     if not current:
         return "none yet"
-    return _token_problem(current)
-
-
-def _token_problem(token: str) -> str | None:
-    return token_health(token, timeout_seconds=TOKEN_STATUS_TIMEOUT_SECONDS).problem
+    return token_health(current, timeout_seconds=TOKEN_STATUS_TIMEOUT_SECONDS).problem
 
 
 def token_health(token: str, *, timeout_seconds: float) -> TokenHealth:

@@ -19,12 +19,10 @@ from hogli.manifest import REPO_ROOT
 
 from hogli_commands import env_file
 from hogli_commands.devbox import coder, secrets_lend
-from hogli_commands.devbox.cli import _local_port_is_available, _skip_startup_wait
+from hogli_commands.devbox.cli import _skip_startup_wait
 from hogli_commands.tasks import _shared
 from hogli_commands.tasks._shared import ENV, ENV_LOCAL, TOKEN_KEY
 
-API_PUBLIC_PORT = _shared.FUNNEL_API_PORT
-MCP_PUBLIC_PORT = _shared.FUNNEL_MCP_PORT
 GATE_PORT = 8011
 MCP_PORT = 8787
 STATE_PATH = Path.home() / ".hogli" / "tasks-funnel.json"
@@ -118,12 +116,13 @@ def up(devbox_target: str | None, dry_run: bool, non_interactive: bool) -> None:
         owned[funnel.port] = funnel.target
         _save_state(State(devbox=devbox, forward_pid=forward_pid, funnels=owned))
     public = not added or _wait_until_public(dns, sorted(targets))
-    _shared.print_done(f"Funnel up: https://{dns}")
+    urls = _shared.funnel_urls(dns)
+    _shared.print_done(f"Funnel up: {urls['SANDBOX_API_URL']}")
 
     remaining = _laptop_env_steps(dns) if devbox is None else _sync_devbox(devbox_target, devbox, dns, non_interactive)
     if not public:
         remaining["public"] = PUBLIC_STEP
-    if not _shared.probe(_checks_for("gate", targets[API_PUBLIC_PORT])[0]).ok:
+    if not _shared.probe(_checks_for("gate", targets[_shared.FUNNEL_API_PORT])[0]).ok:
         remaining["gate"] = GATE_STEP
     if remaining:
         _exit_with_steps(remaining)
@@ -208,7 +207,7 @@ def _load_state() -> State:
         return State()
     except (ValueError, AttributeError, TypeError):
         raise click.ClickException(f"Unreadable {STATE_PATH}: check `tailscale funnel status`, then delete it")
-    if not set(funnels) <= {API_PUBLIC_PORT, MCP_PUBLIC_PORT}:
+    if not set(funnels) <= {_shared.FUNNEL_API_PORT, _shared.FUNNEL_MCP_PORT}:
         raise click.ClickException(f"Unexpected ports in {STATE_PATH}: delete it")
     return State(devbox=devbox, forward_pid=forward_pid if isinstance(forward_pid, int) else None, funnels=funnels)
 
@@ -221,7 +220,10 @@ def _save_state(state: State) -> None:
 
 def _targets(devbox: str | None) -> dict[int, str]:
     api_port, mcp_port = (_shared.DEVBOX_API_PORT, _shared.DEVBOX_MCP_PORT) if devbox else (GATE_PORT, MCP_PORT)
-    return {API_PUBLIC_PORT: f"http://127.0.0.1:{api_port}", MCP_PUBLIC_PORT: f"http://127.0.0.1:{mcp_port}"}
+    return {
+        _shared.FUNNEL_API_PORT: f"http://127.0.0.1:{api_port}",
+        _shared.FUNNEL_MCP_PORT: f"http://127.0.0.1:{mcp_port}",
+    }
 
 
 def _tailscale(args: list[str]) -> subprocess.CompletedProcess[str]:
@@ -347,15 +349,15 @@ def _forward_alive(pid: int | None, devbox: str | None) -> bool:
 
 
 def _start_forward(devbox: str) -> int:
-    for port in (_shared.DEVBOX_API_PORT, _shared.DEVBOX_MCP_PORT):
-        if not _local_port_is_available(port):
+    for port in _shared.DEVBOX_FORWARD_PORTS:
+        if _shared.port_open(port):
             raise click.ClickException(f"Port {port} in use: free it and retry")
     args = coder.port_forward_args(devbox, [(_shared.DEVBOX_API_PORT, GATE_PORT), (_shared.DEVBOX_MCP_PORT, MCP_PORT)])
     FORWARD_LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
     with FORWARD_LOG_PATH.open("a") as log:
         process = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True)
     deadline = time.monotonic() + FORWARD_READY_SECONDS
-    while _local_port_is_available(_shared.DEVBOX_API_PORT) or _local_port_is_available(_shared.DEVBOX_MCP_PORT):
+    while not all(_shared.port_open(port) for port in _shared.DEVBOX_FORWARD_PORTS):
         if process.poll() is not None or time.monotonic() > deadline:
             process.terminate()
             raise click.ClickException(f"Port forward failed: see {FORWARD_LOG_PATH}")
@@ -384,8 +386,7 @@ def _stop_forward(pid: int) -> None:
 
 def _laptop_env_steps(dns: str) -> dict[str, str]:
     parsed = _shared.parsed_env(_shared.read_env(Path(REPO_ROOT)))
-    wanted = {"SANDBOX_API_URL": f"https://{dns}", "SANDBOX_MCP_URL": f"https://{dns}:{MCP_PUBLIC_PORT}/mcp"}
-    if all(_shared.effective(parsed, key) == value for key, value in wanted.items()):
+    if all(_shared.effective(parsed, key) == value for key, value in _shared.funnel_urls(dns).items()):
         return {}
     return {"setup": SETUP_STEP}
 
@@ -461,16 +462,17 @@ def _remote_failure_step(devbox: str, dns: str, stderr: str) -> str:
 
 
 def _probes(targets: Mapping[int, str], dns: str | None) -> list[_shared.Probe]:
-    bases = [("gate", targets[API_PUBLIC_PORT])]
-    if dns is not None:
-        bases.append(("public URL", f"https://{dns}"))
+    bases = [("gate", targets[_shared.FUNNEL_API_PORT])]
+    urls = _shared.funnel_urls(dns) if dns is not None else None
+    if urls is not None:
+        bases.append(("public URL", urls["SANDBOX_API_URL"]))
     checks = [check for label, base in bases for check in _checks_for(label, base)]
-    if dns is not None:
+    if urls is not None:
         checks.append(
             _shared.ProbeCheck(
                 name="public MCP needs a token",
                 method="POST",
-                url=f"https://{dns}:{MCP_PUBLIC_PORT}/mcp",
+                url=urls["SANDBOX_MCP_URL"],
                 authorized=False,
                 expected=401,
             )

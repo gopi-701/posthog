@@ -144,7 +144,7 @@ def system(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> System:
     monkeypatch.setattr(funnel.subprocess, "run", fake.fake_run)
     monkeypatch.setattr(funnel.subprocess, "Popen", popen)
     monkeypatch.setattr(funnel.os, "kill", fake.kill)
-    monkeypatch.setattr(funnel, "_local_port_is_available", lambda _port: not fake.spawned)
+    monkeypatch.setattr(_shared, "port_open", lambda _port: bool(fake.spawned))
     monkeypatch.setattr(funnel, "_wait_until_public", lambda _dns, _ports: True)
     monkeypatch.setattr(funnel, "_skip_startup_wait", lambda: None)
     monkeypatch.setattr("requests.request", request)

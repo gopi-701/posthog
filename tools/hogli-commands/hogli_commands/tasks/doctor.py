@@ -66,7 +66,6 @@ SSH_TIMEOUT_SECONDS = 4.0
 PS_TIMEOUT_SECONDS = 3.0
 DB_CONNECT_TIMEOUT_SECONDS = 3
 BUDGET_WARN_USD = 2.0
-DEVBOX_FORWARD_PORTS = (_shared.DEVBOX_API_PORT, _shared.DEVBOX_MCP_PORT)
 WORKER_MARKERS = ("start_temporal_worker", "development-task-queue")
 ORG_LIMIT = 50
 DATABASE_URL_DEFAULT = "postgres://posthog:posthog@127.0.0.1:5432/posthog"
@@ -468,7 +467,7 @@ def check_devbox(env: Env, devbox_name: str, forward: Result, laptop_dns: str | 
 
 
 def _port_forward(devbox_name: str) -> Result:
-    closed = [str(port) for port in DEVBOX_FORWARD_PORTS if not _shared.port_open(port)]
+    closed = [str(port) for port in _shared.DEVBOX_FORWARD_PORTS if not _shared.port_open(port)]
     if not closed:
         return Result("devbox", "pass", f"the port forward to {devbox_name} is up")
     reason = f"nothing listens on {', '.join(closed)}: the port forward is down"
@@ -481,7 +480,7 @@ def _box_texts(devbox_name: str) -> dict[str, str] | None:
         f"for f in {ENV} {ENV_LOCAL}; do echo '{BOX_FILE_MARKER}'$f; cat $f 2>/dev/null; echo; done"
     )
     completed = _run(
-        ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=3", f"coder.{devbox_name}", script],
+        ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=3", coder._ssh_host_alias(devbox_name), script],
         timeout_seconds=SSH_TIMEOUT_SECONDS,
     )
     if completed is None or completed.returncode != 0:
