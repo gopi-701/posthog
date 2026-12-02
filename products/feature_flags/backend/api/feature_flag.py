@@ -1007,7 +1007,7 @@ class EvaluationContextSerializerMixin(serializers.Serializer):
 
         return EvaluationTagsChecker.is_enabled(self.context["request"])
 
-    def _attempt_set_evaluation_contexts(self, evaluation_contexts, obj):
+    def _attempt_set_evaluation_contexts(self, evaluation_contexts: list[str] | None, obj: FeatureFlag | None) -> None:
         """Update evaluation contexts for a feature flag using efficient diff logic."""
         if not obj:
             return
@@ -1017,7 +1017,7 @@ class EvaluationContextSerializerMixin(serializers.Serializer):
 
         self._write_evaluation_contexts(evaluation_contexts, obj)
 
-    def _write_evaluation_contexts(self, evaluation_contexts, obj):
+    def _write_evaluation_contexts(self, evaluation_contexts: list[str] | None, obj: FeatureFlag) -> None:
         from products.feature_flags.backend.models.evaluation_context import (
             EvaluationContext,
             FeatureFlagEvaluationContext,
@@ -1040,9 +1040,8 @@ class EvaluationContextSerializerMixin(serializers.Serializer):
             ).delete()
 
         if to_add:
-            # Updates write the contexts inside the flag's transaction. A context name is unique per team. Two saves
-            # of different flags that add the same new names wait on each other's inserts. Sorting gives every save
-            # the same insert order. Those waits then cannot form a deadlock.
+            # Updates insert inside the flag's transaction. One insert order keeps saves of different flags that add
+            # the same names from deadlocking on the unique name index.
             for name in sorted(to_add):
                 ctx, _ = EvaluationContext.objects.get_or_create(name=name, team_id=obj.team_id)
                 FeatureFlagEvaluationContext.objects.create(feature_flag=obj, evaluation_context=ctx)
@@ -3120,8 +3119,7 @@ class FeatureFlagSerializer(
                     # would revert the tags of another writer.
                     saved_instance = super(TaggedItemSerializerMixin, self).update(locked_instance, validated_data)
                     self._attempt_set_tags(validated_data.get("tags"), saved_instance)
-                    # The stale-write check drops only the contexts that are unchanged under this lock. The write
-                    # therefore stays under the lock.
+                    # The stale-write check is only valid under this lock.
                     if evaluation_contexts is not None:
                         self._write_evaluation_contexts(evaluation_contexts, saved_instance)
 
