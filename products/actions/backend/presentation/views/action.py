@@ -1,4 +1,5 @@
 import json
+from collections.abc import Iterable
 from dataclasses import asdict
 from functools import lru_cache
 from typing import Any, Optional, cast
@@ -216,6 +217,19 @@ class ActionStepJSONSerializer(serializers.Serializer):
 
 
 # drf-spectacular publishes this docstring in the Action schema, so changing it changes the published API.
+def _step_criteria(steps: Iterable[contracts.ActionStep]) -> list[dict[str, Any]]:
+    # The editor clears the matching option of a field the step doesn't set, which changes nothing it matches.
+    return [
+        {
+            key: value
+            for key, value in asdict(step).items()
+            if value is not None
+            and not (key.endswith("_matching") and getattr(step, key.removesuffix("_matching")) is None)
+        }
+        for step in steps
+    ]
+
+
 class ActionSerializer(UserAccessControlSerializerMixin, serializers.Serializer):
     """Serializer mixin that handles tags for objects."""
 
@@ -370,6 +384,23 @@ class ActionSerializer(UserAccessControlSerializerMixin, serializers.Serializer)
                     {"steps": f"This filter uses the table '{denied_table}', which you don't have access to."},
                     code="permission_denied",
                 )
+            # Imported here: posthog.api.cohort imports this product's facade.
+            from posthog.api.cohort import _token_can_read, action_steps_refusal  # noqa: PLC0415
+
+            new_steps = [contracts.ActionStep(**step) for step in attrs["steps"]]
+            # An unchanged resave passes, so an action that already reads a hidden property can still be renamed.
+            # JSON keeps 1 and true apart, which Python equality does not, and they compile to different filters.
+            if instance is None or json.dumps(_step_criteria(new_steps), sort_keys=True) != json.dumps(
+                _step_criteria(instance.steps), sort_keys=True
+            ):
+                refusal = action_steps_refusal(
+                    new_steps,
+                    team=self.context["get_team"](),
+                    user=self.context["request"].user,
+                    can_read_resource=lambda resource: _token_can_read(self.context["request"], resource),
+                )
+                if refusal:
+                    raise serializers.ValidationError({"steps": refusal}, code="restricted_property")
             hidden_event = added_hidden_event(
                 (step.get("event") for step in attrs["steps"]),
                 instance.get_step_events() if instance else [],

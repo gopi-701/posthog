@@ -235,6 +235,26 @@ def _cohort_post_delete(context: DeletionContext, cohort: Any) -> None:
     )
 
 
+def _cohort_pre_restore(context: RestoreContext, cohort: Any) -> None:
+    from rest_framework.exceptions import ValidationError  # noqa: PLC0415
+
+    from posthog.api.cohort import _token_can_read, unreadable_criteria_refusal  # noqa: PLC0415
+
+    # A static cohort's members are a stored list, so restoring it runs no criteria.
+    if cohort.is_static:
+        return
+    criteria = {"properties": cohort.properties.to_dict()}
+    refusal = unreadable_criteria_refusal(
+        criteria,
+        stored_filters=criteria,
+        team=cohort.team,
+        user=context.user,
+        can_read_resource=lambda resource: context.request is None or _token_can_read(context.request, resource),
+    )
+    if refusal:
+        raise ValidationError(detail=refusal, code="restricted_property")
+
+
 def _cohort_post_restore(context: RestoreContext, cohort: Any) -> None:
     _log_restore_activity(
         context,
@@ -386,6 +406,7 @@ def register_core_file_system_types() -> None:
         undo_message="Send PATCH /api/projects/@current/cohorts/{id} with deleted=false.",
     )
     register_post_delete_hook("cohort", _cohort_post_delete)
+    register_pre_restore_hook("cohort", _cohort_pre_restore)
     register_post_restore_hook("cohort", _cohort_post_restore)
 
     for hog_type in HOG_FUNCTION_TYPES:
