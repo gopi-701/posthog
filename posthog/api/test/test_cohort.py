@@ -10107,7 +10107,7 @@ class TestCohortRealtimeSwitch(APIBaseTest):
                     "realtime_criteria_unsupported",
                     "has a shape the realtime catalog will not compose (excluded_top_level_negation)",
                 ),
-                sentence="Change that criterion, or turn realtime off first.",
+                sentence="Change that criterion, or turn real-time off first.",
             ),
             param("test_account_filter_outside_the_realtime_gate", edit="test_account_filter", inside_gate=False),
             param("time_range_outside_the_realtime_gate", edit="time_range", inside_gate=False, saved_type="realtime"),
