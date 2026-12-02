@@ -996,7 +996,9 @@ class EvaluationContextSerializerMixin(serializers.Serializer):
                 for item in raw:
                     if not isinstance(item, str) or len(item) > 255:
                         raise serializers.ValidationError("Invalid evaluation context name.")
-                attrs["evaluation_contexts"] = list(dict.fromkeys(raw))
+                # The requirement check and the write must see the same names. A list of blank names must
+                # count as empty.
+                attrs["evaluation_contexts"] = sorted(normalize_context_names(raw))
 
         return attrs
 
