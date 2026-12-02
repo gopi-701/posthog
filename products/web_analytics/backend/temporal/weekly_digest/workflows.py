@@ -44,6 +44,7 @@ class WAWeeklyDigestWorkflow(PostHogWorkflow):
             input = WAWeeklyDigestInput()
 
         started = workflow.now()
+        snapshot_anchor = started.isoformat() if input.use_weekly_snapshots else None
         totals = DigestBatchResult()
         failed_batches = 0
         batch_count = 0
@@ -60,6 +61,7 @@ class WAWeeklyDigestWorkflow(PostHogWorkflow):
                         use_batch_path=input.use_batch_path,
                         parity_sample_rate=input.parity_sample_rate,
                         emails_per_hour=input.emails_per_hour,
+                        snapshot_anchor=snapshot_anchor,
                     ),
                     start_to_close_timeout=timedelta(minutes=60 if input.use_batch_path else 30),
                     heartbeat_timeout=timedelta(minutes=5),
