@@ -3067,7 +3067,7 @@ class FeatureFlagSerializer(
                         )
                     validated_data = self._discard_unchanged_stale_fields(validated_data, original_flag)
 
-                # Evaluation contexts are a reverse relation, so the model update below cannot set them.
+                # Evaluation contexts are a reverse relation. The model update below cannot set them.
                 evaluation_contexts = validated_data.pop("evaluation_contexts", None)
 
                 if not self._v2_write:

@@ -2404,6 +2404,8 @@ class TestFeatureFlag(APIBaseTest, ClickhouseTestMixin):
         )
 
         self.assertEqual(response.status_code, expected_status, response.json())
+        if expected_status == 200:
+            self.assertEqual(set(response.json()["evaluation_contexts"]), expected_contexts)
         flag = FeatureFlag.objects.get(id=flag_id)
         self.assertEqual(flag.name, expected_name)
         self.assertEqual(
