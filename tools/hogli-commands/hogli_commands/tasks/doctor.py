@@ -387,8 +387,9 @@ def check_funnel(env: Env, name: FunnelCheck, fix: str) -> Result:
         return Result(name, "fail", problem, SETUP_FIX)
     assert url is not None
     expected = spec.expected
-    probe_url = f"{url.rstrip('/')}{spec.path}"
-    check = _shared.ProbeCheck(name=name, method=spec.method, url=probe_url, authorized=False, expected=expected)
+    check = _shared.ProbeCheck(
+        name=name, method=spec.method, url=f"{url.rstrip('/')}{spec.path}", authorized=False, expected=expected
+    )
     code = _shared.probe(check, timeout_seconds=HTTP_TIMEOUT_SECONDS).status
     if code == expected:
         return Result(name, "pass", f"{url} answers {code} without a token, as expected")

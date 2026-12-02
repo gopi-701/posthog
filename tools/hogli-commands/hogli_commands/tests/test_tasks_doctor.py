@@ -101,9 +101,7 @@ def stack(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Stack:
     monkeypatch.setattr(
         _shared,
         "probe",
-        lambda check, *, timeout_seconds: _shared.Probe(
-            check.name, check.url, check.expected, stack.http[check.method]
-        ),
+        lambda check, *, timeout_seconds: _shared.Probe(check=check, status=stack.http[check.method]),
     )
     monkeypatch.setattr(doctor, "worker_pids", lambda: stack.worker_pids)
     monkeypatch.setattr(doctor, "worker_environ", lambda pid: stack.worker_environ)
