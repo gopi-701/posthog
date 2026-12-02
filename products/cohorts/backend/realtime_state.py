@@ -231,7 +231,8 @@ def _unpreparable_reason(cohort: Cohort) -> CohortRealtimeUnavailableReason | No
     """Why the pipeline can't prepare this cohort's criteria, or None when no reason names it.
 
     A save types such a cohort realtime and a turn-on refuses it. Without a reason, the page offers a switch
-    that never works. The time range comes first because the processor drops a leaf before it judges the tree.
+    that never works. The time range comes first because the processor excludes a cohort for a dropped leaf
+    before it checks for a negated root.
     """
     properties = (cohort.filters or {}).get("properties")
     if any(leaf_drop_reason(leaf) == UNSUPPORTED_STATE_VARIANT for leaf in walk_filter_leaves(properties)):

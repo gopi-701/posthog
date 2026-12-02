@@ -332,7 +332,9 @@ Django marks these shapes `realtime`, and Rust excludes them:
 - a cohort reference when cascades are disabled.
 
 Such a cohort gets `cohort_type = 'realtime'`, is loaded into the catalog, and produces no membership.
-A turn-on refuses the first three shapes, and the cohort API names two of them as [`realtime.reason`](#the-realtime-decision).
+A turn-on refuses the first three shapes.
+The cohort API reports a negated root as [`realtime.reason`](#the-realtime-decision) `negated_criteria` and a window Rust cannot represent as `unsupported_time_range`.
+It reports no reason for an empty group.
 Keep this in mind when a realtime cohort appears to match nobody.
 The `cohort_eligibility_total{class}` metric counts every loaded cohort by class, and an excluded class names its reason, for example `excluded_top_level_negation`.
 Both the processor and the seeder emit it, so filter by job.
